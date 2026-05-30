@@ -3,9 +3,13 @@ Python implementation based on the Direct Summation Method (DSM)
 """
 
 import numpy as np
+
 from dataclasses import dataclass
 from typing import List, Dict, Optional
 from scipy.special import wofz
+
+from .utils import tips
+
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -93,7 +97,10 @@ class HITRANReader:
             mol_id = int(line[0:2].strip())
             if mol_id != molecule_id:
                 return None
+                
             iso_id = int(line[2:3].strip())
+            if iso_id==0: iso_id = 10
+                
             nu = float(line[3:15].strip())
             S = float(line[15:25].strip())
             A = float(line[25:35].strip())
@@ -147,30 +154,50 @@ class HITRANReader:
 class TIPS:
     """Total Internal Partition Sums from Gamache et al. (2017)"""
 
-    def __init__(self):
+    def __init__(self, T=296.0, lines=None):
         self.Q_ref_296 = {
             1: 178.12,  2: 289.49,  3: 4870.3,  4: 1122.3,
             5: 108.58,  6: 590.43,  7: 216.21,  8: 159.47,
             9: 5792.6,  10: 2379.5, 11: 169.24, 12: 11456.0
         }
-        self.T_grid = np.arange(20, 1002, 2)
-        self._calculate_tips_table()
+        self.tips_table = {}        
+        #self.T_grid = np.arange(20, 1002, 2)
+        #self._calculate_tips_table()
+        if lines: self._calculate_tips_cache(T,lines)
+        
+            
+    def _calculate_tips_cache(self, T: float, lines: List[SpectralLine]):
+        if not lines: return
+        lookup = {}
+        for line in lines:
+            mit = (line.mol_id,line.iso_id,T)
+            if mit not in lookup:
+                lookup[mit] = tips.TIPS_2025(*mit)
+        self.tips_table.update(lookup)
+                
+    def get_Q(self, mol_id: int, iso_id: int, T: float) -> float:
+        mit = (mol_id,iso_id,T)
+        lookup = self.tips_table
+        if mit in lookup:
+            return lookup[mit] # FAST
+        else:
+            return tips.TIPS_2025(*mit) # SLOW
 
-    def _calculate_tips_table(self):
-        self.tips_table = {}
-        for mol_id in range(1, 13):
-            Q_ref = self.Q_ref_296.get(mol_id, 100.0)
-            self.tips_table[mol_id] = Q_ref * (self.T_grid / 296.0) ** 1.5
-
-    def get_Q(self, mol_id: int, T: float) -> float:
-        if mol_id not in self.tips_table:
-            mol_id = 2
-        T = np.clip(T, 20.0, 1000.0)
-        idx = int((T - 20.0) / 2.0)
-        idx = max(0, min(idx, len(self.T_grid) - 2))
-        T1, T2 = self.T_grid[idx], self.T_grid[idx + 1]
-        Q1, Q2 = self.tips_table[mol_id][idx], self.tips_table[mol_id][idx + 1]
-        return Q1 + (Q2 - Q1) * (T - T1) / (T2 - T1)
+    #def _calculate_tips_table(self):
+    #    self.tips_table = {}
+    #    for mol_id in range(1, 13):
+    #        Q_ref = self.Q_ref_296.get(mol_id, 100.0)
+    #        self.tips_table[mol_id] = Q_ref * (self.T_grid / 296.0) ** 1.5
+    #
+    #def get_Q(self, mol_id: int, T: float) -> float:
+    #    if mol_id not in self.tips_table:
+    #        mol_id = 2
+    #    T = np.clip(T, 20.0, 1000.0)
+    #    idx = int((T - 20.0) / 2.0)
+    #    idx = max(0, min(idx, len(self.T_grid) - 2))
+    #    T1, T2 = self.T_grid[idx], self.T_grid[idx + 1]
+    #    Q1, Q2 = self.tips_table[mol_id][idx], self.tips_table[mol_id][idx + 1]
+    #    return Q1 + (Q2 - Q1) * (T - T1) / (T2 - T1)
 
 
 # ==============================================================================
@@ -356,11 +383,21 @@ class DSM:
         gamma_self_arr = np.array([l.gamma_self  for l in lines])
         n_air_arr      = np.array([l.n_air       for l in lines])
         delta_air_arr  = np.array([l.delta_air   for l in lines])
+        
+        tips = self.tips; 
+        def create_Qt_array(T,lines,tips):
+            tips._calculate_tips_cache(T,lines) # calculate cache for fast lookup
+            tips_list = [tips.tips_table[(line.mol_id,line.iso_id,T)] for line in lines]
+            return np.array(tips_list)
 
         # OPTIMISATION 2: TIPS called once instead of 2 × N_lines times.
-        Q_T   = self.tips.get_Q(mol_id, T)
-        Q_ref = self.tips.get_Q(mol_id, self.const.T_ref)
-        partition_ratio = Q_ref / Q_T if Q_T > 0 else 1.0
+        #Q_T   = self.tips.get_Q(mol_id, T)
+        #Q_ref = self.tips.get_Q(mol_id, self.const.T_ref)
+        #partition_ratio = Q_ref / Q_T if Q_T > 0 else 1.0
+        T_ref = self.const.T_ref
+        Q_T = create_Qt_array(T,lines,tips)
+        Q_ref = Q_T if T_ref==T else create_Qt_array(T_ref,lines,tips)
+        partition_ratio = Q_ref / Q_T
 
         # Vectorised line intensity at T  (matches calculate_line_intensity_at_T)
         nu_shifted  = nu_arr + delta_air_arr * P
