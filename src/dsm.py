@@ -1,4 +1,5 @@
 """
+Python implementation based on the Direct Summation Method (DSM)
 """
 
 import numpy as np
@@ -17,12 +18,11 @@ __version__ = "3.0.0"
 #   1. voigt_normalized: removed spurious /sqrt(pi) -> integral now = 1
 #   2. calculate_absorption_cross_section: removed broken LBL cascade path;
 #      flat-grid Voigt summation is the only (correct) path for alpha(nu)
-#   3. MARFA.__init__: removed use_multigrid / n_grids (cascade not used for spectra)
+#   3. DSM.__init__: removed use_multigrid / n_grids (cascade not used for spectra)
 #   4. example updated to reflect single correct computation path
-__author__ = "Python implementation based on Fortran MARFA by Razumovskiy et al."
 
 # ==============================================================================
-# PHYSICAL CONSTANTS (matching Fortran MARFA)
+# PHYSICAL CONSTANTS
 # ==============================================================================
 
 class Constants:
@@ -43,7 +43,7 @@ class Constants:
 
 
 # ==============================================================================
-# MOLECULE DATA (HITRAN molecules 1-12)
+# MOLECULE DATA (HITRAN molecules 1-12) DEPRECATED
 # ==============================================================================
 
 # REMOVE MOLECULE_NAMES, DEPRECATED; USE ISO FROM ISO.PY INSTEAD
@@ -183,846 +183,14 @@ class WingCorrections:
     def no_correction(delta_nu: np.ndarray, nu0: float) -> np.ndarray:
         return np.ones_like(delta_nu, dtype=float)
 
-
 # ==============================================================================
-# MULTI-GRID STATE  (Fortran grid arrays)
+# CORE DSM CALCULATOR
 # ==============================================================================
 
-class GridState:
+class DSM:
     """
-    Holds the multi-resolution stencil arrays that correspond to the
-    Fortran module-level variables in LineGridCalc / Grids.
-
-    For each level n in [0..9] there are three arrays:
-        RKnP[i]  -- 'plus'   neighbor contribution at grid point i
-        RKn[i]   -- 'center' contribution at grid point i
-        RKnL[i]  -- 'left'   neighbor contribution at grid point i
-
-    NT0..NT9 are the number of grid points at each level.
-    RK[i] is the coarsest flat grid (NT points).
-
-    Grid spacing hierarchy (Fortran convention):
-        H  = finest spacing  (e.g. deltaWV / NT)
-        H0 = 2*H, H1=2*H0, ..., H9=2*H8   (each level doubles)
-
-    deltaWV = width of the central interval (endDeltaWV - startDeltaWV)
-    cutOff  = wing cutoff beyond deltaWV
-    """
-
-    def __init__(self, delta_wv: float, cut_off: float, H: float):
-        """
-        Parameters
-        ----------
-        delta_wv : float
-            Width of the central interval [cm-1]  (Fortran deltaWV)
-        cut_off  : float
-            Wing cutoff half-width [cm-1]           (Fortran cutOff)
-        H        : float
-            Finest grid spacing [cm-1]              (Fortran H)
-        """
-        self.deltaWV = delta_wv
-        self.cutOff  = cut_off
-        self.H       = H
-
-        # Grid spacings (H0 = 2H, H1 = 4H, ..., H9 = 1024H)
-        self.H0 = 2.0  * H
-        self.H1 = 4.0  * H
-        self.H2 = 8.0  * H
-        self.H3 = 16.0 * H
-        self.H4 = 32.0 * H
-        self.H5 = 64.0 * H
-        self.H6 = 128.0 * H
-        self.H7 = 256.0 * H
-        self.H8 = 512.0 * H
-        self.H9 = 1024.0 * H
-
-        # Number of grid points at each level (NT = total fine points in deltaWV)
-        self.NT  = max(1, int(round(delta_wv / H)))
-        self.NT0 = max(1, self.NT // 2)
-        self.NT1 = max(1, self.NT // 4)
-        self.NT2 = max(1, self.NT // 8)
-        self.NT3 = max(1, self.NT // 16)
-        self.NT4 = max(1, self.NT // 32)
-        self.NT5 = max(1, self.NT // 64)
-        self.NT6 = max(1, self.NT // 128)
-        self.NT7 = max(1, self.NT // 256)
-        self.NT8 = max(1, self.NT // 512)
-        self.NT9 = max(1, self.NT // 1024)
-
-        self._allocate()
-
-    def _allocate(self):
-        """Allocate all stencil arrays (initialised to zero)."""
-        def z(n): return np.zeros(n + 2)   # +2 for 1-based index safety
-
-        self.RK   = z(self.NT)
-
-        self.RK0P = z(self.NT0);  self.RK0  = z(self.NT0);  self.RK0L = z(self.NT0)
-        self.RK1P = z(self.NT1);  self.RK1  = z(self.NT1);  self.RK1L = z(self.NT1)
-        self.RK2P = z(self.NT2);  self.RK2  = z(self.NT2);  self.RK2L = z(self.NT2)
-        self.RK3P = z(self.NT3);  self.RK3  = z(self.NT3);  self.RK3L = z(self.NT3)
-        self.RK4P = z(self.NT4);  self.RK4  = z(self.NT4);  self.RK4L = z(self.NT4)
-        self.RK5P = z(self.NT5);  self.RK5  = z(self.NT5);  self.RK5L = z(self.NT5)
-        self.RK6P = z(self.NT6);  self.RK6  = z(self.NT6);  self.RK6L = z(self.NT6)
-        self.RK7P = z(self.NT7);  self.RK7  = z(self.NT7);  self.RK7L = z(self.NT7)
-        self.RK8P = z(self.NT8);  self.RK8  = z(self.NT8);  self.RK8L = z(self.NT8)
-        self.RK9P = z(self.NT9);  self.RK9  = z(self.NT9);  self.RK9L = z(self.NT9)
-
-    def reset(self):
-        """Zero all arrays (called before each new spectral line)."""
-        self._allocate()
-
-    def reconstruct_fine_grid(self) -> np.ndarray:
-        """
-        Reconstruct the full fine-grid absorption array from the stencil
-        hierarchy. Fully vectorised -- no Python loops over grid points.
-
-        Each coarse level n contributes its stencil values to the fine grid
-        by computing all index positions as integer arrays and using
-        np.add.at for scatter-accumulation.
-
-        Returns
-        -------
-        np.ndarray  shape (NT,)  absorption on the fine grid inside [0, deltaWV]
-        """
-        result = self.RK[1:self.NT + 1].copy()
-
-        levels = [
-            (self.RK0,  self.RK0P,  self.RK0L,  self.NT0,  self.H0),
-            (self.RK1,  self.RK1P,  self.RK1L,  self.NT1,  self.H1),
-            (self.RK2,  self.RK2P,  self.RK2L,  self.NT2,  self.H2),
-            (self.RK3,  self.RK3P,  self.RK3L,  self.NT3,  self.H3),
-            (self.RK4,  self.RK4P,  self.RK4L,  self.NT4,  self.H4),
-            (self.RK5,  self.RK5P,  self.RK5L,  self.NT5,  self.H5),
-            (self.RK6,  self.RK6P,  self.RK6L,  self.NT6,  self.H6),
-            (self.RK7,  self.RK7P,  self.RK7L,  self.NT7,  self.H7),
-            (self.RK8,  self.RK8P,  self.RK8L,  self.NT8,  self.H8),
-            (self.RK9,  self.RK9P,  self.RK9L,  self.NT9,  self.H9),
-        ]
-        half_step = int(round(1.0))   # stencil half-width in fine-grid indices = Hn/(2H) = Hn/H/2
-
-        for RKn, RKnP, RKnL, NTn, Hn in levels:
-            # i runs 1..NTn; centre fine-grid index = round(i*Hn/H) - 1
-            ratio = int(round(Hn / self.H))
-            i_arr = np.arange(1, NTn + 1)
-            c_idx = i_arr * ratio - 1          # centre indices (0-based)
-            l_idx = c_idx - ratio // 2         # left  neighbour
-            r_idx = c_idx + ratio // 2         # right neighbour
-
-            # clip to valid range [0, NT-1]
-            NT = self.NT
-            for idx_arr, RK_arr in ((c_idx, RKn), (l_idx, RKnL), (r_idx, RKnP)):
-                valid = (idx_arr >= 0) & (idx_arr < NT)
-                if np.any(valid):
-                    np.add.at(result, idx_arr[valid], RK_arr[1:NTn+1][valid])
-
-        return result
-
-
-# ==============================================================================
-# LINE GRID CALCULATOR  (direct port of Fortran LineGridCalc)
-# ==============================================================================
-
-class LineGridCalc:
-    """
-    Python port of the Fortran LineGridCalc module.
-
-    Implements leftLBL_full, centerLBL_full, rightLBL_full which route each
-    spectral line's shape-function sample to the correct multi-resolution
-    stencil cell, exactly as the Fortran GOTO-cascade does.
-
-    The FSHAPE callable plays the role of Fortran's procedure(shape) pointer:
-    it receives a single float offset and returns a float lineshape value.
-    """
-
-    def __init__(self, gs: 'GridState'):
-        self.gs = gs
-
-
-    # ------------------------------------------------------------------
-    # leftLBL_full -- closure-based version that keeps FSHAPE in scope
-    # ------------------------------------------------------------------
-    def leftLBL_full(self, FREQ: float, UL: float,
-                     FSHAPE: Callable[[float], float], EPS: float):
-        """
-        Complete port of Fortran leftLBL with FSHAPE closures.
-        This is the version called by the main absorption loop.
-        """
-        gs = self.gs
-        UU = UL - FREQ
-
-        if UU >= 0.0:
-            return
-        if -UU > gs.cutOff:
-            return
-
-        FF = float(FSHAPE(UU))
-        if FF < EPS:
-            return
-
-        gs.RK[1] += FF
-
-        if -UU < gs.H0:
-            # label 20: within H0 -- use finest loop
-            XXX = gs.H0
-            for I in range(2, gs.NT0 + 1):
-                gs.RK0P[I] += FF
-                FF = float(FSHAPE(UU - XXX - gs.H1))
-                gs.RK0[I] += FF
-                XXX += gs.H0
-                FF = float(FSHAPE(UU - XXX))
-                gs.RK0L[I] += FF
-                if FF < EPS:
-                    return
-            return
-
-        # H0 level
-        gs.RK0P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H1))
-        gs.RK0[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H0))
-        gs.RK0L[1] += FF
-
-        if -UU < gs.H1:
-            # reverse cascade from label 121
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 1)
-            return
-
-        gs.RK1P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H2))
-        gs.RK1[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H1))
-        gs.RK1L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H2:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 2)
-            return
-
-        gs.RK2P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H3))
-        gs.RK2[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H2))
-        gs.RK2L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H3:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 3)
-            return
-
-        gs.RK3P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H4))
-        gs.RK3[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H3))
-        gs.RK3L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H4:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 4)
-            return
-
-        gs.RK4P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H5))
-        gs.RK4[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H4))
-        gs.RK4L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H5:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 5)
-            return
-
-        gs.RK5P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H6))
-        gs.RK5[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H5))
-        gs.RK5L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H6:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 6)
-            return
-
-        gs.RK6P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H7))
-        gs.RK6[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H6))
-        gs.RK6L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H7:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 7)
-            return
-
-        gs.RK7P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H8))
-        gs.RK7[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H7))
-        gs.RK7L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H8:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 8)
-            return
-
-        gs.RK8P[1] += FF
-        FF_c = float(FSHAPE(UU - gs.H9))
-        gs.RK8[1] += FF_c
-        FF = float(FSHAPE(UU - gs.H8))
-        gs.RK8L[1] += FF
-        if FF < EPS:
-            return
-
-        if -UU < gs.H9:
-            self._rev_cascade_full(UU, FF, FSHAPE, EPS, 9)
-            return
-
-        # label 29: beyond all fine grids
-        gs.RK[2] += float(FSHAPE(UU - gs.H))
-        gs.RK[3] += float(FSHAPE(UU - gs.H - gs.H))
-        gs.RK[4] += float(FSHAPE(UU + gs.H - gs.H9))
-        FF = float(FSHAPE(UU - gs.H9))
-        gs.RK[5] += FF
-
-        # reverse cascade col=2, starting from level 9
-        self._rev_cascade_full(UU, FF, FSHAPE, EPS, 9, col=2)
-
-    def _rev_cascade_full(self, UU: float, FF: float,
-                          FSHAPE: Callable[[float], float], EPS: float,
-                          start_level: int, col: int = 2):
-        """
-        Reverse cascade (Fortran labels 129..121).
-        Fills column `col` of each stencil from start_level down to 1.
-        """
-        gs = self.gs
-        Hs   = [gs.H0, gs.H1, gs.H2, gs.H3, gs.H4,
-                gs.H5, gs.H6, gs.H7, gs.H8, gs.H9]
-        Hs_n = [gs.H1, gs.H2, gs.H3, gs.H4, gs.H5,
-                gs.H6, gs.H7, gs.H8, gs.H9, gs.H + gs.H]
-        RKP  = [gs.RK0P, gs.RK1P, gs.RK2P, gs.RK3P, gs.RK4P,
-                gs.RK5P, gs.RK6P, gs.RK7P, gs.RK8P, gs.RK9P]
-        RKC  = [gs.RK0,  gs.RK1,  gs.RK2,  gs.RK3,  gs.RK4,
-                gs.RK5,  gs.RK6,  gs.RK7,  gs.RK8,  gs.RK9]
-        RKL  = [gs.RK0L, gs.RK1L, gs.RK2L, gs.RK3L, gs.RK4L,
-                gs.RK5L, gs.RK6L, gs.RK7L, gs.RK8L, gs.RK9L]
-
-        for lvl in range(start_level - 1, -1, -1):
-            RKP[lvl][col] += FF
-            FF_c = float(FSHAPE(UU - Hs[lvl] - Hs_n[lvl]))
-            RKC[lvl][col] += FF_c
-            FF = float(FSHAPE(UU - Hs[lvl]))
-            RKL[lvl][col] += FF
-            if FF < EPS:
-                return
-
-    # ------------------------------------------------------------------
-    # centerLBL -- contributions from [0, deltaWV]
-    # ------------------------------------------------------------------
-    def centerLBL_full(self, FREQ: float, UL: float,
-                       FSHAPE: Callable[[float], float], EPS: float):
-        """
-        Port of Fortran subroutine centerLBL.
-        Handles the central part of the extended subinterval.
-        """
-        gs = self.gs
-        UU = UL - FREQ
-
-        if UU >= gs.deltaWV:
-            return
-
-        FF = float(FSHAPE(0.0))
-        if FF < EPS:
-            return
-
-        NPOINT = 1
-
-        # ---- left-of-centre sweep ------------------------------------
-        FA = float(FSHAPE(UU))
-        EPS4 = EPS * 0.25
-        if FA > EPS4:
-            gs.RK[1] += FA
-
-        if UU < gs.H:
-            # jump directly to right-of-centre sweep (label 211)
-            pass
-        else:
-            I = 0
-            UUU = UU
-
-            # level 0
-            if UUU >= gs.H0 + gs.H0:
-                done0 = False
-                for i in range(1, gs.NT0 + 1):
-                    UUU -= gs.H0
-                    FF = float(FSHAPE(UUU))
-                    if FF < EPS:
-                        break
-                    gs.RK0P[i] += FA
-                    gs.RK0[i]  += float(FSHAPE(UUU + gs.H1))
-                    gs.RK0L[i] += FF
-                    FA = FF
-                    if UUU - gs.H0 < gs.H0:
-                        done0 = True
-                        break
-                I = i * 2 if not done0 else i * 2
-
-            # level 1
-            if UUU >= gs.H0:
-                IB = I + 1
-                for i in range(IB, gs.NT1 + 1):
-                    UUU -= gs.H1
-                    FF = float(FSHAPE(UUU))
-                    if FF < EPS:
-                        break
-                    gs.RK1P[i] += FA
-                    gs.RK1[i]  += float(FSHAPE(UUU + gs.H2))
-                    gs.RK1L[i] += FF
-                    FA = FF
-                    if UUU - gs.H1 < gs.H1:
-                        break
-                I = i * 2
-
-            # level 2
-            if UUU >= gs.H1:
-                IB = I + 1
-                for i in range(IB, gs.NT2 + 1):
-                    UUU -= gs.H2
-                    FF = float(FSHAPE(UUU))
-                    if FF < EPS:
-                        break
-                    gs.RK2P[i] += FA
-                    gs.RK2[i]  += float(FSHAPE(UUU + gs.H3))
-                    gs.RK2L[i] += FF
-                    FA = FF
-                    if UUU - gs.H2 < gs.H2:
-                        break
-                I = i * 2
-
-            # levels 3..9 follow same pattern
-            level_data = [
-                (gs.H2, gs.H3, gs.H4, gs.NT3, gs.RK3P, gs.RK3, gs.RK3L),
-                (gs.H3, gs.H4, gs.H5, gs.NT4, gs.RK4P, gs.RK4, gs.RK4L),
-                (gs.H4, gs.H5, gs.H6, gs.NT5, gs.RK5P, gs.RK5, gs.RK5L),
-                (gs.H5, gs.H6, gs.H7, gs.NT6, gs.RK6P, gs.RK6, gs.RK6L),
-                (gs.H6, gs.H7, gs.H8, gs.NT7, gs.RK7P, gs.RK7, gs.RK7L),
-                (gs.H7, gs.H8, gs.H9, gs.NT8, gs.RK8P, gs.RK8, gs.RK8L),
-                (gs.H8, gs.H9, gs.H + gs.H, gs.NT9,
-                 gs.RK9P, gs.RK9, gs.RK9L),
-            ]
-            for (Hmin, Hn, Hn1, NTn, RKnP, RKn, RKnL) in level_data:
-                if UUU >= Hmin:
-                    IB = I + 1
-                    for i in range(IB, NTn + 1):
-                        UUU -= Hn
-                        FF = float(FSHAPE(UUU))
-                        if FF < EPS:
-                            break
-                        RKnP[i] += FA
-                        RKn[i]  += float(FSHAPE(UUU + Hn1))
-                        RKnL[i] += FF
-                        FA = FF
-                        if UUU - Hn < Hn:
-                            break
-                    I = i * 2
-
-            # fill coarsest grid
-            I = I * 4
-            IB = I + 2
-            CONSER = UU - (IB - 1) * gs.H
-            for ICON in range(IB, gs.NT + 1):
-                gs.RK[ICON] += float(FSHAPE(CONSER))
-                CONSER -= gs.H
-                if CONSER < 0.0:
-                    NPOINT = ICON
-                    break
-
-        # ---- right-of-centre sweep (label 211) -----------------------
-        NPOINT += 1
-        UUU = gs.deltaWV - UU
-        FA = float(FSHAPE(UUU))
-
-        III = 0
-        # level 0 (reverse direction)
-        if UUU >= gs.H0 + gs.H0:
-            for i in range(gs.NT0, 0, -1):
-                III += 1
-                UUU -= gs.H0
-                FF = float(FSHAPE(UUU))
-                if FF < EPS:
-                    break
-                gs.RK0L[i] += FA
-                gs.RK0[i]  += float(FSHAPE(UUU + gs.H1))
-                gs.RK0P[i] += FF
-                FA = FF
-                if UUU - gs.H0 < gs.H0:
-                    break
-
-        # level 1 reverse
-        if UUU >= gs.H0:
-            III = III * 2
-            IB = gs.NT1 - III
-            for i in range(IB, 0, -1):
-                III += 1
-                UUU -= gs.H1
-                FF = float(FSHAPE(UUU))
-                if FF < EPS:
-                    break
-                gs.RK1L[i] += FA
-                gs.RK1[i]  += float(FSHAPE(UUU + gs.H2))
-                gs.RK1P[i] += FF
-                FA = FF
-                if UUU - gs.H1 < gs.H1:
-                    break
-
-        # levels 2..9 reverse follow same pattern (abbreviated)
-        rev_level_data = [
-            (gs.H1, gs.H2, gs.H3, gs.NT2, gs.RK2P, gs.RK2, gs.RK2L),
-            (gs.H2, gs.H3, gs.H4, gs.NT3, gs.RK3P, gs.RK3, gs.RK3L),
-            (gs.H3, gs.H4, gs.H5, gs.NT4, gs.RK4P, gs.RK4, gs.RK4L),
-            (gs.H4, gs.H5, gs.H6, gs.NT5, gs.RK5P, gs.RK5, gs.RK5L),
-            (gs.H5, gs.H6, gs.H7, gs.NT6, gs.RK6P, gs.RK6, gs.RK6L),
-            (gs.H6, gs.H7, gs.H8, gs.NT7, gs.RK7P, gs.RK7, gs.RK7L),
-            (gs.H7, gs.H8, gs.H9, gs.NT8, gs.RK8P, gs.RK8, gs.RK8L),
-            (gs.H8, gs.H9, gs.H + gs.H, gs.NT9,
-             gs.RK9P, gs.RK9, gs.RK9L),
-        ]
-        for (Hmin, Hn, Hn1, NTn, RKnP, RKn, RKnL) in rev_level_data:
-            if UUU >= Hmin:
-                III = III * 2
-                IB = NTn - III
-                for i in range(IB, 0, -1):
-                    III += 1
-                    UUU -= Hn
-                    FF = float(FSHAPE(UUU))
-                    if FF < EPS:
-                        break
-                    RKnL[i] += FA
-                    RKn[i]  += float(FSHAPE(UUU + Hn1))
-                    RKnP[i] += FF
-                    FA = FF
-                    if UUU - Hn < Hn:
-                        break
-
-        # fill right side of coarsest grid
-        III = III * 4
-        I = gs.NT - III
-        CONSER_r = gs.deltaWV - UU - (NPOINT - 1) * gs.H  # approximate
-        for II in range(NPOINT, I + 1):
-            if 1 <= II <= gs.NT:
-                gs.RK[II] += float(FSHAPE(CONSER_r))
-            CONSER_r -= gs.H
-
-    # ------------------------------------------------------------------
-    # rightLBL -- contributions from [deltaWV, deltaWV+cutOff]
-    # ------------------------------------------------------------------
-    def rightLBL_full(self, FREQ: float, UL: float,
-                      FSHAPE: Callable[[float], float], EPS: float):
-        """
-        Port of Fortran subroutine rightLBL.
-        Mirror of leftLBL but at the right edge of the subinterval.
-        """
-        gs = self.gs
-        UU = UL - FREQ - gs.deltaWV    # offset beyond deltaWV
-
-        if UU >= gs.cutOff:
-            return
-
-        FF = float(FSHAPE(UU))
-        if FF < EPS:
-            return
-
-        NT = gs.NT
-
-        if UU < gs.H0:
-            gs.RK0L[gs.NT0] += FF
-            FF = float(FSHAPE(UU + gs.H1))
-            gs.RK0[gs.NT0]  += FF
-            FF = float(FSHAPE(UU + gs.H0))
-            gs.RK0P[gs.NT0] += FF
-            # fall through to fine loop (label 12)
-            XXX = gs.H0
-            for I in range(gs.NT0 - 1, 0, -1):
-                gs.RK0L[I] += FF
-                FF = float(FSHAPE(UU + XXX + gs.H1))
-                gs.RK0[I]  += FF
-                XXX += gs.H0
-                FF = float(FSHAPE(UU + XXX))
-                gs.RK0P[I] += FF
-                if FF < EPS:
-                    return
-            gs.RK[1] += FF
-            return
-
-        if UU < gs.H1:
-            gs.RK1L[gs.NT1] += FF
-            FF = float(FSHAPE(UU + gs.H2))
-            gs.RK1[gs.NT1]  += FF
-            FF = float(FSHAPE(UU + gs.H1))
-            gs.RK1P[gs.NT1] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 1)
-            return
-
-        if UU < gs.H2:
-            gs.RK2L[gs.NT2] += FF
-            FF = float(FSHAPE(UU + gs.H3))
-            gs.RK2[gs.NT2]  += FF
-            FF = float(FSHAPE(UU + gs.H2))
-            gs.RK2P[gs.NT2] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 2)
-            return
-
-        if UU < gs.H3:
-            gs.RK3L[gs.NT3] += FF
-            FF = float(FSHAPE(UU + gs.H4))
-            gs.RK3[gs.NT3]  += FF
-            FF = float(FSHAPE(UU + gs.H3))
-            gs.RK3P[gs.NT3] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 3)
-            return
-
-        if UU < gs.H4:
-            gs.RK4L[gs.NT4] += FF
-            FF = float(FSHAPE(UU + gs.H5))
-            gs.RK4[gs.NT4]  += FF
-            FF = float(FSHAPE(UU + gs.H4))
-            gs.RK4P[gs.NT4] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 4)
-            return
-
-        if UU < gs.H5:
-            gs.RK5L[gs.NT5] += FF
-            FF = float(FSHAPE(UU + gs.H6))
-            gs.RK5[gs.NT5]  += FF
-            FF = float(FSHAPE(UU + gs.H5))
-            gs.RK5P[gs.NT5] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 5)
-            return
-
-        if UU < gs.H6:
-            gs.RK6L[gs.NT6] += FF
-            FF = float(FSHAPE(UU + gs.H7))
-            gs.RK6[gs.NT6]  += FF
-            FF = float(FSHAPE(UU + gs.H6))
-            gs.RK6P[gs.NT6] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 6)
-            return
-
-        if UU < gs.H7:
-            gs.RK7L[gs.NT7] += FF
-            FF = float(FSHAPE(UU + gs.H8))
-            gs.RK7[gs.NT7]  += FF
-            FF = float(FSHAPE(UU + gs.H7))
-            gs.RK7P[gs.NT7] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 7)
-            return
-
-        if UU < gs.H8:
-            gs.RK8L[gs.NT8] += FF
-            FF = float(FSHAPE(UU + gs.H9))
-            gs.RK8[gs.NT8]  += FF
-            FF = float(FSHAPE(UU + gs.H8))
-            gs.RK8P[gs.NT8] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 8)
-            return
-
-        if UU < gs.H9:
-            gs.RK9L[gs.NT9] += FF
-            FF = float(FSHAPE(UU + gs.H + gs.H))
-            gs.RK9[gs.NT9]  += FF
-            FF = float(FSHAPE(UU + gs.H9))
-            gs.RK9P[gs.NT9] += FF
-            if FF < EPS:
-                return
-            self._right_cascade_full(UU, FF, FSHAPE, EPS, 9)
-            return
-
-        # label 69: beyond all fine grids
-        gs.RK[NT]     += float(FSHAPE(UU))
-        gs.RK[NT - 1] += float(FSHAPE(UU + gs.H))
-        gs.RK[NT - 2] += float(FSHAPE(UU + gs.H + gs.H))
-        gs.RK[NT - 3] += float(FSHAPE(UU + gs.H9 - gs.H))
-
-        FF = float(FSHAPE(UU + gs.H9))
-        self._right_cascade_full(UU, FF, FSHAPE, EPS, 9)
-
-    def _right_cascade_full(self, UU: float, FF: float,
-                             FSHAPE: Callable[[float], float], EPS: float,
-                             start_level: int):
-        """
-        Right-side cascade (Fortran labels 139..131).
-        Works from start_level down to level 1 filling NT-1 columns.
-        """
-        gs = self.gs
-        Hs   = [gs.H0, gs.H1, gs.H2, gs.H3, gs.H4,
-                gs.H5, gs.H6, gs.H7, gs.H8, gs.H9]
-        Hs_n = [gs.H1, gs.H2, gs.H3, gs.H4, gs.H5,
-                gs.H6, gs.H7, gs.H8, gs.H9, gs.H + gs.H]
-        NTs  = [gs.NT0, gs.NT1, gs.NT2, gs.NT3, gs.NT4,
-                gs.NT5, gs.NT6, gs.NT7, gs.NT8, gs.NT9]
-        RKP  = [gs.RK0P, gs.RK1P, gs.RK2P, gs.RK3P, gs.RK4P,
-                gs.RK5P, gs.RK6P, gs.RK7P, gs.RK8P, gs.RK9P]
-        RKC  = [gs.RK0,  gs.RK1,  gs.RK2,  gs.RK3,  gs.RK4,
-                gs.RK5,  gs.RK6,  gs.RK7,  gs.RK8,  gs.RK9]
-        RKL  = [gs.RK0L, gs.RK1L, gs.RK2L, gs.RK3L, gs.RK4L,
-                gs.RK5L, gs.RK6L, gs.RK7L, gs.RK8L, gs.RK9L]
-
-        for lvl in range(start_level - 1, -1, -1):
-            N = NTs[lvl] - 1
-            RKL[lvl][N] += FF
-            FF_c = float(FSHAPE(UU + Hs[lvl] + Hs_n[lvl]))
-            RKC[lvl][N] += FF_c
-            FF = float(FSHAPE(UU + Hs[lvl]))
-            RKP[lvl][N] += FF
-            if FF < EPS:
-                return
-
-        # label 12: fill finest RK0 loop going downward
-        XXX = gs.H0
-        for I in range(gs.NT0 - 1, 0, -1):
-            gs.RK0L[I] += FF
-            FF = float(FSHAPE(UU + XXX + gs.H1))
-            gs.RK0[I]  += FF
-            XXX += gs.H0
-            FF = float(FSHAPE(UU + XXX))
-            gs.RK0P[I] += FF
-            if FF < EPS:
-                return
-        gs.RK[1] += FF
-
-
-
-# ==============================================================================
-# MULTI-GRID INTERPOLATION  (Fomin 1995)
-# ==============================================================================
-
-class MultiGridInterpolator:
-    """
-    Eleven-grid interpolation (Fomin 1995).
-    Uses GridState + LineGridCalc to accumulate each line's contribution
-    across the stencil hierarchy, then reconstructs the fine grid.
-    """
-
-    def __init__(self, n_grids: int = 11):
-        self.n_grids = n_grids
-
-    def create_grid_hierarchy(self, nu_min: float, nu_max: float,
-                              delta_nu_fine: float) -> List[np.ndarray]:
-        grids = []
-        for i in range(self.n_grids):
-            delta = delta_nu_fine * (2.0 ** i)
-            grid = np.arange(nu_min, nu_max + delta, delta)
-            grids.append(grid)
-        return grids
-
-    def accumulate_line(self,
-                        gs: 'GridState',
-                        lgc: 'LineGridCalc',
-                        line_center: float,
-                        subinterval_start: float,
-                        FSHAPE: Callable[[float], float],
-                        EPS: float = 1e-30):
-        """
-        Call leftLBL_full, centerLBL_full, rightLBL_full for one spectral line.
-
-        Parameters
-        ----------
-        gs                : GridState  (holds the stencil arrays)
-        lgc               : LineGridCalc instance
-        line_center       : nu_0  [cm-1]   (Fortran FREQ)
-        subinterval_start : UL    [cm-1]   (left edge of current subinterval)
-        FSHAPE            : lineshape function  f(offset: float) -> float
-        EPS               : convergence threshold
-        """
-        lgc.leftLBL_full(line_center, subinterval_start, FSHAPE, EPS)
-        lgc.centerLBL_full(line_center, subinterval_start, FSHAPE, EPS)
-        lgc.rightLBL_full(line_center, subinterval_start, FSHAPE, EPS)
-
-
-# ==============================================================================
-# HITRAN READER
-# ==============================================================================
-
-class HITRANReader:
-    @staticmethod
-    def read_par_file(filename: str,
-                      molecule_id: Optional[int] = None,
-                      wavenumber_min: Optional[float] = None,
-                      wavenumber_max: Optional[float] = None,
-                      intensity_threshold: Optional[float] = None
-                      ) -> List[SpectralLine]:
-        lines = []
-        if not os.path.exists(filename):
-            print(f"  Warning: {filename} not found")
-            return lines
-        try:
-            with open(filename, 'r') as f:
-                for line_str in f:
-                    if len(line_str) < 160:
-                        continue
-                    try:
-                        mol        = int(line_str[0:2])
-                        iso        = int(line_str[2])
-                        nu         = float(line_str[3:15])
-                        S          = float(line_str[15:25])
-                        A          = float(line_str[25:35])
-                        gamma_air  = float(line_str[35:40])
-                        gamma_self = float(line_str[40:45])
-                        E_low      = float(line_str[45:55])
-                        n_air      = float(line_str[55:59])
-                        delta_air  = float(line_str[59:67])
-
-                        if molecule_id  is not None and mol < molecule_id:  continue
-                        if molecule_id  is not None and mol > molecule_id:  continue
-                        if wavenumber_min is not None and nu < wavenumber_min: continue
-                        if wavenumber_max is not None and nu > wavenumber_max: continue
-                        if intensity_threshold is not None and S < intensity_threshold: continue
-
-                        lines.append(SpectralLine(
-                            mol_id=mol, iso_id=iso, nu=nu, S=S, A=A,
-                            gamma_air=gamma_air, gamma_self=gamma_self,
-                            E_low=E_low, n_air=n_air, delta_air=delta_air,
-                            g_upper=0, g_lower=0))
-                    except (ValueError, IndexError):
-                        continue
-            if lines:
-                name = MOLECULE_NAMES.get(molecule_id, 'Unknown')
-                print(f"  {name}: {len(lines)} lines loaded")
-        except Exception as e:
-            print(f"  Error reading {filename}: {e}")
-        return lines
-
-
-# ==============================================================================
-# CORE MARFA CALCULATOR
-# ==============================================================================
-
-class MARFA:
-    """
-    Main MARFA calculation engine.
-    Integrates the full multi-grid LBL cascade (LineGridCalc) with
+    Main calculation engine for the Direct Summation Method (DSM).
+    Integrates the simple LBL calculation with
     temperature-dependent intensities, pressure broadening, and chi-factors.
     """
 
@@ -1250,8 +418,8 @@ class AtmosphericProfile:
 # ==============================================================================
 
 class PTTableGenerator:
-    def __init__(self, marfa: MARFA):
-        self.marfa = marfa
+    def __init__(self, dsm: DSM):
+        self.dsm = dsm
 
     def generate_table(self,
                        nu_grid: np.ndarray,
@@ -1271,7 +439,7 @@ class PTTableGenerator:
         for i, P in enumerate(P_grid):
             for j, T in enumerate(T_grid):
                 print(f"  P={P:.3e} atm  T={T:.1f} K", end='\r')
-                table[i, j, :] = self.marfa.calculate_absorption_coefficient(
+                table[i, j, :] = self.dsm.calculate_absorption_coefficient(
                     nu_grid, lines, T, P, mole_fraction)
 
         print(f"\n  Table complete")
@@ -1284,20 +452,15 @@ class PTTableGenerator:
 # BANNER
 # ==============================================================================
 
-def print_marfa_banner():
+def print_dsm_banner():
     print("""
 +----------------------------------------------------------------------+
-|                             MARFA                                    |
-|     Molecular atmospheric Absorption with Rapid and Flexible         |
+|                             DSM                                    |
+|     Direct Summation Method for Molecular Absorption                |
 |                          Analysis                                    |
 |                                                                      |
 |                    Python Implementation v3.0                        |
 |                                                                      |
-|  Based on Fortran code by:                                           |
-|    Mikhail Razumovskiy, Boris Fomin, Denis Astanin                   |
-|                                                                      |
-|  Reference: arXiv:2411.03418 (2024)                                  |
-|  Fixed: voigt_normalized normalisation, single correct alpha(nu) path|
 +----------------------------------------------------------------------+
 """)
 
@@ -1307,7 +470,7 @@ def print_marfa_banner():
 # ==============================================================================
 
 def example_basic_calculation():
-    print_marfa_banner()
+    print_dsm_banner()
     print("Example: CO2 Absorption Calculation")
     print("=" * 60)
 
@@ -1334,10 +497,10 @@ def example_basic_calculation():
         print("No lines loaded -- check CO2.par")
         return
 
-    marfa = MARFA()
+    dsm = DSM()
 
     print("\nComputing absorption coefficient...")
-    alpha = marfa.calculate_absorption_coefficient(
+    alpha = dsm.calculate_absorption_coefficient(
         nu_grid, lines, T, P, MOLE_FRACTION,
         line_cutoff_cm=25.0, wing_correction='none')
 
@@ -1347,13 +510,13 @@ def example_basic_calculation():
     ax.plot(nu_grid, alpha, 'b-', linewidth=0.6)
     ax.set_xlabel('Wavenumber (cm-1)')
     ax.set_ylabel('Absorption coefficient (cm-1)')
-    ax.set_title('MARFA v3: CO2 Absorption Coefficient')
+    ax.set_title('DSM v3: CO2 Absorption Coefficient')
     ax.grid(True, alpha=0.3)
     ax.ticklabel_format(style='scientific', axis='y', scilimits=(0, 0))
 
     plt.tight_layout()
-    plt.savefig('marfa_python_example.png', dpi=300)
-    print("\n  Plot saved: marfa_python_example.png")
+    plt.savefig('dsm_python_example.png', dpi=300)
+    print("\n  Plot saved: dsm_python_example.png")
     plt.show()
 
 result = sum(range(1000000))
