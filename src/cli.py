@@ -3,52 +3,144 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from .calc import run_calculation
+
+
+def _demo_names() -> list[str]:
+    import demo
+
+    demo_dir = Path(demo.__file__).resolve().parent
+    return sorted(
+        path.stem
+        for path in demo_dir.glob("*.py")
+        if path.stem != "__init__" and not path.stem.startswith("_")
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pymultigrid")
-    subparsers = parser.add_subparsers(dest="command")
+    parser = argparse.ArgumentParser(
+        prog="pymultigrid",
+        description="Line-by-line molecular spectra (DSM and multigrid).",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
 
-    demo1 = subparsers.add_parser("demo1", help="Run basic DSM static demo.")
-    demo1.add_argument("--par-file", default="CO2.par", help="Path to HITRAN .par file.")
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Launch a demo script (name without .py extension).",
+    )
+    demo_parser.add_argument(
+        "name",
+        metavar="DEMO",
+        help=f"Demo name, e.g. dsm_demo_1. Available: {', '.join(_demo_names())}.",
+    )
 
-    demo2 = subparsers.add_parser("demo2", help="Run DSM demo with T/P input fields.")
-    demo2.add_argument("--par-file", default="CO2.par", help="Path to HITRAN .par file.")
-    demo2.add_argument("--molecule-id", type=int, default=2)
-    demo2.add_argument("--nu-min", type=float, default=2100.0)
-    demo2.add_argument("--nu-max", type=float, default=2400.0)
-    demo2.add_argument("--nu-resolution", type=float, default=0.01)
-    demo2.add_argument("--temperature", type=float, default=296.0)
-    demo2.add_argument("--pressure", type=float, default=1.0)
-    demo2.add_argument("--mole-fraction", type=float, default=400e-6)
+    calc_parser = subparsers.add_parser(
+        "calc",
+        help="Calculate cross-section or absorption coefficient and save to a file.",
+    )
+    calc_parser.add_argument(
+        "-m",
+        "--method",
+        choices=("dsm", "multigrid"),
+        default="dsm",
+        help="Calculation method (default: dsm).",
+    )
+    calc_parser.add_argument(
+        "-i",
+        "--input",
+        required=True,
+        help="Input HITRAN .par line list file.",
+    )
+    calc_parser.add_argument(
+        "-t",
+        "--temperature",
+        type=float,
+        default=296.0,
+        help="Temperature in K (default: 296).",
+    )
+    calc_parser.add_argument(
+        "-p",
+        "--pressure",
+        type=float,
+        default=1.0,
+        help="Pressure in atm (default: 1).",
+    )
+    calc_parser.add_argument(
+        "-f",
+        "--fraction",
+        type=float,
+        default=0.0,
+        help="Mole fraction of self (default: 0).",
+    )
+    calc_parser.add_argument(
+        "-r",
+        "--range",
+        nargs=2,
+        type=float,
+        metavar=("NU_MIN", "NU_MAX"),
+        default=None,
+        help="Wavenumber range in cm-1 (default: inferred from the input file).",
+    )
+    calc_parser.add_argument(
+        "-s",
+        "--step",
+        type=float,
+        default=None,
+        help="Wavenumber step in cm-1 (default: 0.01).",
+    )
+    calc_parser.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        help="Two-column output file (wavenumber, value).",
+    )
+    calc_parser.add_argument(
+        "-x",
+        "--abscoef",
+        action="store_true",
+        help="Compute absorption coefficient instead of cross-section.",
+    )
 
     return parser
+
+
+def _run_demo(name: str) -> None:
+    import demo
+
+    demo_dir = Path(demo.__file__).resolve().parent
+    script = demo_dir / f"{name}.py"
+    if not script.is_file():
+        available = _demo_names()
+        raise SystemExit(
+            f"Unknown demo {name!r}. Available demos: {', '.join(available)}"
+        )
+    subprocess.run([sys.executable, str(script)], check=True)
 
 
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
 
-    if args.command == "demo1":
-        from demo.dsm_demo_1 import example_basic_calculation
-
-        example_basic_calculation(
-            par_file=args.par_file,
-        )
+    if args.command == "demo":
+        _run_demo(args.name)
         return
 
-    if args.command == "demo2":
-        from demo.dsm_demo_2 import run_demo
-
-        run_demo(
-            par_file=args.par_file,
-            molecule_id=args.molecule_id,
-            nu_min=args.nu_min,
-            nu_max=args.nu_max,
-            nu_resolution=args.nu_resolution,
+    if args.command == "calc":
+        nu_range = tuple(args.range) if args.range is not None else None
+        run_calculation(
+            method=args.method,
+            par_file=args.input,
             temperature=args.temperature,
             pressure=args.pressure,
-            mole_fraction=args.mole_fraction,
+            self_fraction=args.fraction,
+            nu_range=nu_range,
+            nu_step=args.step,
+            output=args.output,
+            abscoef=args.abscoef,
         )
         return
 
