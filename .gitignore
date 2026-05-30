@@ -11,9 +11,10 @@ __pycache__/
 build/
 dist/
 multigridpy.egg-info/
-multigridpy.egg-info/
+pymultigrid.egg-info/
 
 tests/*
 !tests/*.py
 
-
+demo/*
+!demo/*.py

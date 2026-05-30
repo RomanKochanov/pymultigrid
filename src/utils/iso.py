@@ -1,6 +1,13 @@
 # MAP FOR ISOTOPIC PROPERTIES ACCORDING TO HITRAN-2024
 # THE CODE IS TAKEN FROM HAPI LIBRARY
 
+# M - molecule number
+# I - isotopologue number
+# iso_name - isotopologue name
+# abundance - abundance of the isotopologue
+# mass - mass of the isotopologue
+# mol_name - molecule name
+
 #  M   I         iso_name                   abundance      mass           mol_name
 
 ISO = {

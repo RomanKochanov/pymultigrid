@@ -3,14 +3,10 @@ Python implementation based on the Direct Summation Method (DSM)
 """
 
 import numpy as np
-import matplotlib.pyplot as plt
-from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Tuple, Callable
-import os
+from dataclasses import dataclass
+from typing import List, Dict, Optional
 from scipy.special import wofz
 import warnings
-import time
-start_time = time.time()
 warnings.filterwarnings('ignore')
 
 __version__ = "3.0.0"
@@ -80,6 +76,68 @@ class SpectralLine:
     delta_air:    float
     g_upper:      int
     g_lower:      int
+
+
+# ==============================================================================
+# HITRAN LINE LIST READER
+# ==============================================================================
+
+class HITRANReader:
+    """Reader for fixed-width HITRAN .par line lists."""
+
+    @staticmethod
+    def _parse_line(line: str, molecule_id: int) -> Optional[SpectralLine]:
+        if len(line) < 67:
+            return None
+        try:
+            mol_id = int(line[0:2].strip())
+            if mol_id != molecule_id:
+                return None
+            iso_id = int(line[2:3].strip())
+            nu = float(line[3:15].strip())
+            S = float(line[15:25].strip())
+            A = float(line[25:35].strip())
+            gamma_air = float(line[35:40].strip())
+            gamma_self = float(line[40:45].strip())
+            E_low = float(line[45:55].strip())
+            n_air = float(line[55:59].strip())
+            delta_air = float(line[59:67].strip())
+        except ValueError:
+            return None
+
+        return SpectralLine(
+            mol_id=mol_id,
+            iso_id=iso_id,
+            nu=nu,
+            S=S,
+            A=A,
+            gamma_air=gamma_air,
+            gamma_self=gamma_self,
+            E_low=E_low,
+            n_air=n_air,
+            delta_air=delta_air,
+            g_upper=0,
+            g_lower=0,
+        )
+
+    @staticmethod
+    def read_par_file(file_path: str,
+                      molecule_id: int,
+                      wavenumber_min: float,
+                      wavenumber_max: float,
+                      intensity_threshold: float = 0.0) -> List[SpectralLine]:
+        lines: List[SpectralLine] = []
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            for raw in f:
+                line = HITRANReader._parse_line(raw, molecule_id)
+                if line is None:
+                    continue
+                if line.nu < wavenumber_min or line.nu > wavenumber_max:
+                    continue
+                if line.S < intensity_threshold:
+                    continue
+                lines.append(line)
+        return lines
 
 
 # ==============================================================================
@@ -465,65 +523,3 @@ def print_dsm_banner():
 """)
 
 
-# ==============================================================================
-# EXAMPLE
-# ==============================================================================
-
-def example_basic_calculation():
-    print_dsm_banner()
-    print("Example: CO2 Absorption Calculation")
-    print("=" * 60)
-
-    NU_MIN, NU_MAX = 0.0, 4000.0
-    NU_RESOLUTION  = 0.05
-    T, P           = 323.0, 1.0
-    MOLE_FRACTION  = 400e-6
-
-    print(f"\n  Range      : {NU_MIN}-{NU_MAX} cm-1")
-    print(f"  Resolution : {NU_RESOLUTION} cm-1")
-    print(f"  T={T} K, P={P} atm,  CO2={MOLE_FRACTION*1e6:.0f} ppm")
-
-    nu_grid = np.arange(NU_MIN, NU_MAX + NU_RESOLUTION, NU_RESOLUTION)
-
-    print("\nLoading spectral lines...")
-    lines = HITRANReader.read_par_file(
-        "CO2.par",
-        molecule_id=2,
-        wavenumber_min=NU_MIN,
-        wavenumber_max=NU_MAX,
-        intensity_threshold=1e-30)
-
-    if not lines:
-        print("No lines loaded -- check CO2.par")
-        return
-
-    dsm = DSM()
-
-    print("\nComputing absorption coefficient...")
-    alpha = dsm.calculate_absorption_coefficient(
-        nu_grid, lines, T, P, MOLE_FRACTION,
-        line_cutoff_cm=25.0, wing_correction='none')
-
-    print(f"\n  Max alpha : {alpha.max():.3e} cm-1")
-
-    fig, ax = plt.subplots(figsize=(12, 5))
-    ax.plot(nu_grid, alpha, 'b-', linewidth=0.6)
-    ax.set_xlabel('Wavenumber (cm-1)')
-    ax.set_ylabel('Absorption coefficient (cm-1)')
-    ax.set_title('DSM v3: CO2 Absorption Coefficient')
-    ax.grid(True, alpha=0.3)
-    ax.ticklabel_format(style='scientific', axis='y', scilimits=(0, 0))
-
-    plt.tight_layout()
-    plt.savefig('dsm_python_example.png', dpi=300)
-    print("\n  Plot saved: dsm_python_example.png")
-    plt.show()
-
-result = sum(range(1000000))
-
-end_time = time.time()
-execution_time = end_time - start_time
-print(f"Execution time: {execution_time:.4f} seconds")
-
-if __name__ == "__main__":
-    example_basic_calculation()

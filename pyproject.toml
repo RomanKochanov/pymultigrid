@@ -1,16 +1,16 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "multigridpy"
+name = "pymultigrid"
 version = "0.1.0"
-description = "A concise description of my modern Python package"
+description = "Line-by-line molecular spectra calculations with DSM and multigrid tools"
 readme = "README.md"
 requires-python = ">=3.8"
 license = {text = "MIT"}
 authors = [
-    {name = "Osama Abdellatif", email = ""}
+    {name = "Osama Abdellatif"}
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -20,6 +20,9 @@ classifiers = [
 dependencies = [
     "numpy>=1.22.0",
     "numba>=0.58.1",
+    "scipy>=1.9.0",
+    "matplotlib>=3.5.0",
+    "hitran-api>=1.2.2",
 ]
 
 [project.urls]
@@ -27,5 +30,13 @@ Homepage = "https://github.com"
 Bug-Tracker = "https://github.com/issues"
 
 [project.scripts]
-my-cli-command = "src.cli:main"
+pymultigrid = "pymultigrid.cli:main"
+
+[tool.setuptools]
+packages = ["pymultigrid", "pymultigrid.utils", "demo"]
+
+[tool.setuptools.package-dir]
+pymultigrid = "src"
+"pymultigrid.utils" = "src/utils"
+demo = "demo"
 
