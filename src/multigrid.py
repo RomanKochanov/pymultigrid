@@ -25,17 +25,22 @@ Key Features:
 8. PT-table generation for radiative transfer codes
 """
 
-import os
-import sys
 import numpy as np
 
-from numba import njit, uint32, uint64, float64, FunctionType, ListType, void
+from numba import boolean, float64, njit, uint32, void
+from numba.types import FunctionType, ListType, Tuple
+from numba.typed import List
+
+FLOAT64_1D = float64[:]
+FLOAT64_2D = float64[:,::1]
+GRID_LIST = ListType(FLOAT64_2D)
+PROFILE_FUNC = FunctionType(float64(float64, float64, float64, FLOAT64_1D))
 
 ###################################
 # MULTIGRID CALCULATION FUNCTIONS #
 ###################################
 
-@njit(   uint32    (FunctionType,        float64,           float64,     float64[:],          uint32,          uint32,  float64, float64, float64[:,:], boolean     ), 
+@njit(   uint32    (PROFILE_FUNC,        float64,           float64,     FLOAT64_1D,          uint32,          uint32,  float64, float64, FLOAT64_2D, boolean     ),
          cache=True
 )
 def accumulate_grid(profile_func, profile_center, profile_intensity, profile_params, lower_bound_idx, upper_bound_idx, nu_start, nu_step,         grid,   DEBUG=True):
@@ -154,7 +159,7 @@ def get_section_index_right(nu_start, nu_step, value):
     """ calculate index of the right bound section of grid """
     return int((value-nu_start)/(2*nu_step))+1
 
-@njit(   uint32           (FunctionType,        float64,           float64,     float64[:],  float64, float64[:], ListType(float64[:,:]), float64[:], boolean   ), 
+@njit(   uint32           (PROFILE_FUNC,        float64,           float64,     FLOAT64_1D,  float64, FLOAT64_1D, GRID_LIST, FLOAT64_1D, boolean   ),
          cache=True
 )
 def calc_profile_multigrid(profile_func, profile_center, profile_intensity, profile_params, nu_start, nu_steps,                    grids,      radia, DEBUG=True):
@@ -223,7 +228,7 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
             number_of_sections = len(grid)
 
-            if DEBUG: print('DEBUG: calc_center/left: -----------GRID %d-----------'%igrid)
+            if DEBUG: print('DEBUG: calc_center/left: -----------GRID', igrid, '-----------')
             if DEBUG: print('DEBUG: calc_center/left: last_iteration:',last_iteration)
             if DEBUG: print('DEBUG: calc_center/left: radius:',radius)
             if DEBUG: print('DEBUG: calc_center/left: radius_prev:',radius_prev)
@@ -294,7 +299,7 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
             number_of_sections = len(grid)
 
-            if DEBUG: print('DEBUG: calc_center/right: -----------GRID %d-----------'%igrid)
+            if DEBUG: print('DEBUG: calc_center/right: -----------GRID', igrid, '-----------')
             if DEBUG: print('DEBUG: calc_center/right: last_iteration:',last_iteration)
             if DEBUG: print('DEBUG: calc_center/right: radius:',radius)
             if DEBUG: print('DEBUG: calc_center/right: radius_prev:',radius_prev)
@@ -343,7 +348,7 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
     return count
 
-@njit(   uint32            (FunctionType,      float64[:],          float64[:],      float64[:],  float64, float64[:], ListType(float64[:,:]), float64[:], boolean,   boolean     ), 
+@njit(   uint32            (PROFILE_FUNC,      FLOAT64_1D,          FLOAT64_1D,      FLOAT64_2D,  float64, FLOAT64_1D, GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
          cache=True
 )
 def calc_profiles_multigrid(profile_func, profile_centers, profile_intensities, profile_paramss, nu_start, nu_steps,                    grids,      radia, DEBUG=True, OUTPUT=True):
@@ -354,11 +359,11 @@ def calc_profiles_multigrid(profile_func, profile_centers, profile_intensities, 
         profile_center = profile_centers[i]
         profile_intensity = profile_intensities[i]
         profile_params = profile_paramss[i]
-        if OUTPUT: print('calculating line (%d/%d):'%(i+1,nlines),profile_center,profile_intensity,list(profile_params))
+        if OUTPUT: print('calculating line', i+1, '/', nlines, profile_center, profile_intensity, profile_params)
         count += calc_profile_multigrid(profile_func,profile_center,profile_intensity,profile_params,nu_start,nu_steps,grids,radia,DEBUG)
     return count
 
-@njit(   void              (float64[:,:], float64[:,:], boolean    ), 
+@njit(   void              (FLOAT64_2D, FLOAT64_2D, boolean    ),
          cache=True
 )
 def interpolation_step_3pnt(grid_coarse,     grid_fine,  DEBUG=True):
@@ -411,7 +416,7 @@ def interpolation_step_3pnt(grid_coarse,     grid_fine,  DEBUG=True):
 
     if DEBUG: print('DEBUG: interpolation_step_3pnt: m final:',m)
 
-@njit(   void          (float64[:,:], boolean    ), 
+@njit(   void          (GRID_LIST, boolean    ),
          cache=True
 )
 def interpolation_chain(grids,        DEBUG=True):
@@ -428,7 +433,7 @@ def interpolation_chain(grids,        DEBUG=True):
 # GRID MANIPULATION UTILS #
 ###########################
 
-@njit(   void  (ListType(float64[:,:])), 
+@njit(   void  (GRID_LIST),
          cache=True
 )
 def clear_grids(grids):
@@ -436,31 +441,54 @@ def clear_grids(grids):
     for grid in grids:
         grid[:] = 0.0
 
-@njit(   ListType(float64[:,:])  (ListType(float64[:,:])), 
+@njit(   GRID_LIST  (GRID_LIST),
          cache=True
 )
-def nanify_grids(grids): # SHOULD BE DEBUGGED
+def nanify_grids(grids):
     """ set the zero values to NaN: useful when plotting grids """
-    grids = [grid.copy() for grid in grids]
+    out = List()
     for grid in grids:
-        mask = grid==0
-        grid[mask] = np.nan
-    return grids
+        nrows = grid.shape[0]
+        ncols = grid.shape[1]
+        new_grid = np.empty((nrows, ncols), dtype=np.float64)
+        for i in range(nrows):
+            for j in range(ncols):
+                val = grid[i, j]
+                if val == 0.0:
+                    new_grid[i, j] = np.nan
+                else:
+                    new_grid[i, j] = val
+        out.append(new_grid)
+    return out
 
-# TODO: ADD NJIT
-# TODO: USE NUMPY ARRAYS INSTEAD OF LISTS TO BE FULLY COMPATIBLE WITH NJIT
+@njit(   Tuple((FLOAT64_1D, FLOAT64_1D))  (float64, float64, FLOAT64_2D),
+         cache=True
+)
 def collapse_grid(nu_start,nu_step,grid):
     """ collapse the 2d grid array of sections into 1d arrays for plotting """
-    wns = []; vals = []
     number_of_sections = len(grid)
+    npts = number_of_sections * 3
+    wns = np.empty(npts, dtype=np.float64)
+    vals = np.empty(npts, dtype=np.float64)
     section_step = 2*nu_step
     nu = nu_start
+    k = 0
     for i in range(number_of_sections):
-        wns += [nu,nu+nu_step,nu+section_step]
-        vals += list(grid[i,:])
+        wns[k] = nu
+        vals[k] = grid[i, 0]
+        k += 1
+        wns[k] = nu + nu_step
+        vals[k] = grid[i, 1]
+        k += 1
+        wns[k] = nu + section_step
+        vals[k] = grid[i, 2]
+        k += 1
         nu += section_step
-    return np.array(wns), np.array(vals)
+    return wns, vals
 
+@njit(   uint32  (float64, float64),
+         cache=True
+)
 def get_number_of_sections(nu_delta,nu_step):
     """
     Get number of sections of the grid from initial grid parameters.
@@ -468,10 +496,12 @@ def get_number_of_sections(nu_delta,nu_step):
     nsects_float = nu_delta/(2*nu_step)
     number_of_sections = int(np.ceil(nsects_float))
     # check that nu_step evenly divides the range
-    assert number_of_sections == nsects_float, \
-        'step %s doesn\'t divide the given interval evenly'%nu_step
+    assert number_of_sections == nsects_float, 'step does not divide the given interval evenly'
     return number_of_sections
-    
+
+@njit(   FLOAT64_2D  (uint32),
+         cache=True
+)
 def create_grid(number_of_sections):
     """
     Create "expanded" grid as a 2d array of sections.
@@ -479,40 +509,47 @@ def create_grid(number_of_sections):
     """
     return np.zeros((number_of_sections,3))
 
+@njit(   Tuple((GRID_LIST, FLOAT64_1D))  (uint32, float64, uint32),
+         cache=True
+)
 def create_multigrid_1(ngrids,nu_delta,nsect_coarse):
     """
     Create the system of grids, where each finer grid has the step twice less.
     Starting with number of sections given in nsect_coarse for the coarsest grid.
     """
-    grids = []
+    grids = List()
+    nu_steps = np.empty(ngrids, dtype=np.float64)
     number_of_sections = nsect_coarse
-    nu_steps = []
     for i in range(ngrids): # loop starting from coarsest
         nu_step = nu_delta/number_of_sections/2
         grid = create_grid(number_of_sections)
+        grids.insert(0, grid)
+        nu_steps[ngrids-1-i] = nu_step
         number_of_sections *= 2
-        grids.append(grid)
-        nu_steps.append(nu_step)
-    grids.reverse() # return finest first
-    nu_steps.reverse()
-    return grids,nu_steps
+    return grids, nu_steps
 
+@njit(   Tuple((GRID_LIST, FLOAT64_1D))  (uint32, float64, float64),
+         cache=True
+)
 def create_multigrid_2(ngrids,nu_delta,nu_step_finest):
     """
     Create the system of grids, starting from the finest step.
     """
-    grids = []
-    nu_steps = []
+    grids = List()
+    nu_steps = np.empty(ngrids, dtype=np.float64)
     nu_step = nu_step_finest
     for i in range(ngrids): # loop starting from finest
         section_step = nu_step*2
         number_of_sections = int(nu_delta/section_step)
         grid = create_grid(number_of_sections)
-        nu_steps.append(nu_step)
+        nu_steps[i] = nu_step
         grids.append(grid)
         nu_step *= 2
-    return grids,nu_steps
+    return grids, nu_steps
 
+@njit(   uint32  (float64, uint32, float64),
+         cache=True
+)
 def fit_number_of_grids(nu_delta,nsect_coarse,nu_step_thresh):
     """
     Get minimal number of grids to give the finest nu_step that is less than 
