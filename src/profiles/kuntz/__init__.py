@@ -1,0 +1,1 @@
+"""Kuntz Voigt profile implementation."""
