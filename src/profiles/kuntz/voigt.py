@@ -15,12 +15,10 @@ W_ASYM = np.array(
     dtype=np.float64,
 )
 
-
 @njit(float64(float64, float64, float64), cache=True)
 def lorentz(x, lor_hwhm, line_intensity):
     """Lorentzian line shape."""
     return lor_hwhm / (PI * (x * x + lor_hwhm * lor_hwhm)) * line_intensity
-
 
 @njit(float64(float64, float64, float64), cache=True)
 def doppler(x, dop_hwhm, line_intensity):
@@ -32,12 +30,10 @@ def doppler(x, dop_hwhm, line_intensity):
         * line_intensity
     )
 
-
 @njit(float64(float64, float64, float64, float64), cache=True)
 def voigt_asymptotic1(x, lor_hwhm, vx, line_intensity):
     """Lorentz-leading asymptotic correction for Voigt profile."""
     return lorentz(x, lor_hwhm, line_intensity) * (1.0 + 1.5 / (vx * vx))
-
 
 @njit(float64(float64, float64, float64, float64, float64), cache=True)
 def voigt_asymptotic2(x, lor_hwhm, vx, dop_hwhm, line_intensity):
@@ -48,7 +44,6 @@ def voigt_asymptotic2(x, lor_hwhm, vx, dop_hwhm, line_intensity):
         lor_hwhm / (PI * x * x) * (1.0 + f)
     ) * line_intensity
 
-
 @njit(float64(float64, float64, float64, float64), cache=True)
 def voigt(x, dop_hwhm, lor_hwhm, line_intensity):
     """
@@ -56,6 +51,8 @@ def voigt(x, dop_hwhm, lor_hwhm, line_intensity):
 
     Parameters are equivalent to the Fortran implementation, except chi-correction
     arguments were removed and replaced with plain Lorentzian behavior.
+    
+    Calculates profile value on a scalar wavenumber.
     """
     vx = abs(SQLN2 * x / dop_hwhm)
     vy = SQLN2 * lor_hwhm / dop_hwhm
@@ -137,16 +134,69 @@ def voigt(x, dop_hwhm, lor_hwhm, line_intensity):
         return voigt_asymptotic2(x, lor_hwhm, vx, dop_hwhm, line_intensity)
     return doppler(x, dop_hwhm, line_intensity)
 
+#######################
+# FUNCTION INTERFACES #
+#######################
 
-@njit(float64[:](float64[:], float64, float64, float64, float64), cache=True)
-def voigt_profile(wavenumbers, line_center, dop_hwhm, lor_hwhm, line_intensity):
-    """Evaluate one Voigt line profile over a wavenumber grid."""
+@njit(float64[:](float64, float64, float64, float64[:]), cache=True)
+def calc_profile_scalar(wavenumber, center, intensity, params):
+    """
+    Calculate profile in a single wavenumber point.
+    
+    Inputs:
+        nu - current wavenumber to calculate on
+        center - line center
+        intensity - line intensity
+        params - line profile parameters 1-d array
+        
+    The structure of params for the Voigt profile:
+        params = [GammaD,Gamma0,Delta0],
+        
+        where GammaD - Doppler broadening
+              Gamma - Lorentz broadening
+              Delta - Line shift
+    """
+    GammaD = params[0]
+    Gamma = params[1]
+    Delta = params[2]
+    profile[i] = voigt(
+        wavenumber - center + Delta,
+        GammaD,
+        Gamma,
+        intensity,
+    )
+    return profile
+
+#@njit(float64[:](float64[:], float64, float64, float64, float64), cache=True)
+#def vvoigt(wavenumbers, line_center, dop_hwhm, lor_hwhm, line_intensity):
+    
+@njit(float64[:](float64[:], float64, float64, float64[:]), cache=True)
+def calc_profile_array(wavenumbers, center, intensity, params):
+    """
+    Calculate profile on array of wavenumber points.
+    
+    Inputs:
+        nu - current wavenumber to calculate on
+        center - line center
+        intensity - line intensity
+        params - line profile parameters 1-d array
+        
+    The structure of params for the Voigt profile:
+        params = [GammaD,Gamma0,Delta0],
+        
+        where GammaD - Doppler broadening
+              Gamma - Lorentz broadening
+              Delta - Line shift
+    """
+    GammaD = params[0]
+    Gamma = params[1]
+    Delta = params[2]
     profile = np.empty(wavenumbers.size, dtype=np.float64)
     for i in range(wavenumbers.size):
         profile[i] = voigt(
-            wavenumbers[i] - line_center,
-            dop_hwhm,
-            lor_hwhm,
-            line_intensity,
+            wavenumbers[i] - center + Delta,
+            GammaD,
+            Gamma,
+            intensity,
         )
     return profile
