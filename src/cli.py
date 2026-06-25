@@ -104,6 +104,34 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Compute absorption coefficient instead of cross-section.",
     )
+    calc_parser.add_argument(
+        "--ngrids",
+        type=int,
+        default=8,
+        help="Number of multigrid levels (default: 8).",
+    )
+    calc_parser.add_argument(
+        "--nu-delta",
+        type=float,
+        default=300.0,
+        dest="nu_delta",
+        help="Multigrid wavenumber interval width in cm-1 (default: 300).",
+    )
+    calc_parser.add_argument(
+        "--nsect-coarse",
+        type=int,
+        default=10,
+        dest="nsect_coarse",
+        help="Number of sections on the coarsest multigrid (default: 10).",
+    )
+    calc_parser.add_argument(
+        "-T",
+        "--multigrid-t",
+        type=float,
+        default=0.7,
+        dest="mg_t",
+        help="Multigrid base radius T in cm-1 (default: 0.7).",
+    )
 
     return parser
 
@@ -141,6 +169,10 @@ def main() -> None:
             nu_step=args.step,
             output=args.output,
             abscoef=args.abscoef,
+            ngrids=args.ngrids,
+            nu_delta=args.nu_delta,
+            nsect_coarse=args.nsect_coarse,
+            mg_t=args.mg_t,
         )
         return
 

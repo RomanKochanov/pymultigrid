@@ -138,7 +138,7 @@ def voigt(x, dop_hwhm, lor_hwhm, line_intensity):
 # FUNCTION INTERFACES #
 #######################
 
-@njit(float64[:](float64, float64, float64, float64[:]), cache=True)
+@njit(float64(float64, float64, float64, float64[:]), cache=True)
 def calc_profile_scalar(wavenumber, center, intensity, params):
     """
     Calculate profile in a single wavenumber point.
@@ -159,13 +159,12 @@ def calc_profile_scalar(wavenumber, center, intensity, params):
     GammaD = params[0]
     Gamma = params[1]
     Delta = params[2]
-    profile[i] = voigt(
+    return voigt(
         wavenumber - center + Delta,
         GammaD,
         Gamma,
         intensity,
     )
-    return profile
 
 #@njit(float64[:](float64[:], float64, float64, float64, float64), cache=True)
 #def vvoigt(wavenumbers, line_center, dop_hwhm, lor_hwhm, line_intensity):

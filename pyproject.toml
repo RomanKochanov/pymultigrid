@@ -33,10 +33,18 @@ Bug-Tracker = "https://github.com/issues"
 pymultigrid = "pymultigrid.cli:main"
 
 [tool.setuptools]
-packages = ["pymultigrid", "pymultigrid.utils", "demo"]
+packages = [
+    "pymultigrid",
+    "pymultigrid.utils",
+    "pymultigrid.profiles",
+    "pymultigrid.profiles.kuntz",
+    "demo",
+]
 
 [tool.setuptools.package-dir]
 pymultigrid = "src"
 "pymultigrid.utils" = "src/utils"
+"pymultigrid.profiles" = "src/profiles"
+"pymultigrid.profiles.kuntz" = "src/profiles/kuntz"
 demo = "demo"
 

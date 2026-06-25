@@ -11,16 +11,19 @@ from .dsm import DSM, HITRANReader, MOLECULAR_MASSES, SpectralLine
 from .multigrid import (
     calc_profiles_multigrid,
     clear_grids,
-    create_grids,
+    collapse_grid,
+    create_multigrid_1,
     interpolation_chain,
-    profile_voigt,
 )
+from .profiles.kuntz.voigt import calc_profile_scalar
 
 DEFAULT_MOLE_FRACTION = 400e-6
 DEFAULT_LINE_CUTOFF_CM = 25.0
 DEFAULT_INTENSITY_THRESHOLD = 1e-30
-DEFAULT_MULTIGRID_NLEVELS = 4
-DEFAULT_MULTIGRID_T_CM = 1.0
+DEFAULT_MULTIGRID_NGRIDS = 8
+DEFAULT_MULTIGRID_NU_DELTA = 300.0
+DEFAULT_MULTIGRID_NSECT_COARSE = 10
+DEFAULT_MULTIGRID_T = 0.7
 DEFAULT_NU_STEP = 0.01
 
 
@@ -64,6 +67,17 @@ def save_two_column_spectrum(
     np.savetxt(path, np.column_stack([nu_grid, values]), fmt="%.8e %.8e")
 
 
+def _build_multigrid_radia(
+    ngrids: int,
+    line_cutoff_cm: float,
+    mg_t: float = DEFAULT_MULTIGRID_T,
+) -> np.ndarray:
+    """Outer radii for each grid level; wing cutoff is included in the last radius."""
+    radia = np.array([(2.0 ** i) * mg_t for i in range(ngrids)], dtype=np.float64)
+    radia[-1] += line_cutoff_cm
+    return radia
+
+
 def _voigt_line_parameters(
     dsm: DSM,
     lines: List[SpectralLine],
@@ -74,9 +88,9 @@ def _voigt_line_parameters(
     """Per-line center, intensity S(T), and Voigt params [GammaD, GammaL, Delta]."""
     if not lines:
         return (
-            np.array([], dtype=float),
-            np.array([], dtype=float),
-            np.zeros((0, 3), dtype=float),
+            np.array([], dtype=np.float64),
+            np.array([], dtype=np.float64),
+            np.zeros((0, 3), dtype=np.float64),
         )
 
     const = dsm.const
@@ -130,10 +144,11 @@ def _voigt_line_parameters(
     delta_arr = delta_air_arr * P
 
     valid = (S_T_arr > 0.0) & (np.maximum(gamma_D_arr, gamma_L_arr) > 0.0)
-    centers = nu_arr[valid]
-    intensities = S_T_arr[valid]
-    paramss = np.column_stack(
-        [gamma_D_arr[valid], gamma_L_arr[valid], delta_arr[valid]]
+    centers = np.ascontiguousarray(nu_arr[valid], dtype=np.float64)
+    intensities = np.ascontiguousarray(S_T_arr[valid], dtype=np.float64)
+    paramss = np.ascontiguousarray(
+        np.column_stack([gamma_D_arr[valid], gamma_L_arr[valid], delta_arr[valid]]),
+        dtype=np.float64,
     )
     return centers, intensities, paramss
 
@@ -174,8 +189,6 @@ def calculate_spectrum_dsm(
 
 def calculate_spectrum_multigrid(
     nu_min: float,
-    nu_max: float,
-    nu_step: float,
     lines: List[SpectralLine],
     T: float,
     P: float,
@@ -184,45 +197,40 @@ def calculate_spectrum_multigrid(
     self_fraction: float = 0.0,
     mole_fraction: float = DEFAULT_MOLE_FRACTION,
     line_cutoff_cm: float = DEFAULT_LINE_CUTOFF_CM,
-    n_levels: int = DEFAULT_MULTIGRID_NLEVELS,
-    multigrid_t_cm: float = DEFAULT_MULTIGRID_T_CM,
+    ngrids: int = DEFAULT_MULTIGRID_NGRIDS,
+    nu_delta: float = DEFAULT_MULTIGRID_NU_DELTA,
+    nsect_coarse: int = DEFAULT_MULTIGRID_NSECT_COARSE,
+    mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> Tuple[np.ndarray, np.ndarray]:
     dsm = DSM()
-    nu_steps, grids, grid_corrs = create_grids(
-        n_levels, nu_min, nu_max, step=nu_step
-    )
-    radia = np.array([2**i * multigrid_t_cm for i in range(n_levels)])
+    nu_start = nu_min
+    grids, nu_steps = create_multigrid_1(ngrids, nu_delta, nsect_coarse)
+    radia = _build_multigrid_radia(ngrids, line_cutoff_cm, mg_t)
 
     centers, intensities, paramss = _voigt_line_parameters(
         dsm, lines, T, P, self_broadening_fraction=self_fraction
     )
+
     if len(centers) == 0:
-        nu_grid = build_nu_grid(nu_min, nu_max, nu_steps[0])
-        return nu_grid, np.zeros_like(nu_grid)
+        nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
+        return nu_grid, np.zeros_like(sigma)
 
     clear_grids(grids)
-    for grid_corr in grid_corrs:
-        grid_corr[:] = -1.0e-15
-
     calc_profiles_multigrid(
-        profile_voigt,
+        calc_profile_scalar,
         centers,
         intensities,
         paramss,
-        nu_min,
+        nu_start,
         nu_steps,
         grids,
         radia,
-        line_cutoff_cm,
-        grid_corrs=grid_corrs,
         DEBUG=False,
         OUTPUT=False,
     )
-    interpolation_chain(grids, grid_corrs, DEBUG=False)
+    interpolation_chain(grids, DEBUG=False)
 
-    sigma = grids[0].copy()
-    nu_end = nu_min + nu_steps[0] * (len(sigma) - 1)
-    nu_grid = np.linspace(nu_min, nu_end, len(sigma))
+    nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
 
     if abscoef:
         const = dsm.const
@@ -243,6 +251,10 @@ def run_calculation(
     nu_step: Optional[float],
     output: str,
     abscoef: bool,
+    ngrids: int = DEFAULT_MULTIGRID_NGRIDS,
+    nu_delta: float = DEFAULT_MULTIGRID_NU_DELTA,
+    nsect_coarse: int = DEFAULT_MULTIGRID_NSECT_COARSE,
+    mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> None:
     par_path = Path(par_file)
     if not par_path.is_file():
@@ -270,11 +282,20 @@ def run_calculation(
         )
 
     quantity = "absorption coefficient" if abscoef else "cross-section"
-    print(
-        f"Computing {quantity} ({method}): "
-        f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, step {step} cm-1, "
-        f"T={temperature} K, P={pressure} atm, self fraction={self_fraction}"
-    )
+    if method == "multigrid":
+        print(
+            f"Computing {quantity} ({method}): "
+            f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, "
+            f"ngrids={ngrids}, nu_delta={nu_delta}, nsect_coarse={nsect_coarse}, "
+            f"multigrid T={mg_t} cm-1, "
+            f"temperature={temperature} K, P={pressure} atm, self fraction={self_fraction}"
+        )
+    else:
+        print(
+            f"Computing {quantity} ({method}): "
+            f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, step {step} cm-1, "
+            f"T={temperature} K, P={pressure} atm, self fraction={self_fraction}"
+        )
 
     if method == "dsm":
         nu_grid = build_nu_grid(nu_min, nu_max, step)
@@ -289,13 +310,15 @@ def run_calculation(
     elif method == "multigrid":
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,
-            nu_max,
-            step,
             lines,
             temperature,
             pressure,
             abscoef=abscoef,
             self_fraction=self_fraction,
+            ngrids=ngrids,
+            nu_delta=nu_delta,
+            nsect_coarse=nsect_coarse,
+            mg_t=mg_t,
         )
     else:
         raise ValueError(f"Unknown method: {method}")
