@@ -447,13 +447,23 @@ def nanify_grids(grids):
         out.append(new_grid)
     return out
 
-@njit(   Tuple((FLOAT64_1D, FLOAT64_1D))  (float64, float64, FLOAT64_2D),
+@njit(   Tuple((FLOAT64_1D, FLOAT64_1D))  (float64, float64, FLOAT64_2D, boolean),
          cache=True
 )
-def collapse_grid(nu_start,nu_step,grid):
-    """ collapse the 2d grid array of sections into 1d arrays for plotting """
+def collapse_grid(nu_start,nu_step,grid,final=False):
+    """
+    Collapse the 2d grid array of sections into 1d arrays.
+
+    When final=False (default), keep all three points per section, including
+    boundary points that may differ between neighbouring sections (for plotting
+    intermediate grids).
+
+    When final=True, omit the last point of each section because on the finest
+    grid it duplicates the first point of the next section, yielding a strictly
+    increasing wavenumber sequence.
+    """
     number_of_sections = len(grid)
-    npts = number_of_sections * 3
+    npts = number_of_sections * 2 if final else number_of_sections * 3
     wns = np.empty(npts, dtype=np.float64)
     vals = np.empty(npts, dtype=np.float64)
     section_step = 2*nu_step
@@ -466,9 +476,10 @@ def collapse_grid(nu_start,nu_step,grid):
         wns[k] = nu + nu_step
         vals[k] = grid[i, 1]
         k += 1
-        wns[k] = nu + section_step
-        vals[k] = grid[i, 2]
-        k += 1
+        if not final:
+            wns[k] = nu + section_step
+            vals[k] = grid[i, 2]
+            k += 1
         nu += section_step
     return wns, vals
 

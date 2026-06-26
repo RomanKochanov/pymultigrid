@@ -227,7 +227,7 @@ def calculate_spectrum_multigrid(
     )
 
     if len(centers) == 0:
-        nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
+        nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
         elapsed_s = time.perf_counter() - t0
         print("Number of calls to profile func: 0")
         print(f"Calculation elapsed time: {elapsed_s:.3f} s")
@@ -250,7 +250,7 @@ def calculate_spectrum_multigrid(
 
     interpolation_chain(grids, DEBUG=False)
 
-    nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
+    nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
 
     if abscoef:
         const = dsm.const
