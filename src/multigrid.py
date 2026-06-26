@@ -149,15 +149,20 @@ def accumulate_grid(profile_func, profile_center, profile_intensity, profile_par
 )
 def get_section_index_left(nu_start, nu_step, value):
     """ calculate index of the left bound section of grid """
-    #return int((value-nu_start)/(2*nu_step))+1
-    return int((value-nu_start)/(2*nu_step))
+    idx = int((value-nu_start)/(2*nu_step))
+    if idx < 0:
+        return 0
+    return idx
 
 @njit(   uint32            (float64, float64, float64), 
          cache=True
 )
 def get_section_index_right(nu_start, nu_step, value):
     """ calculate index of the right bound section of grid """
-    return int((value-nu_start)/(2*nu_step))+1
+    idx = int((value-nu_start)/(2*nu_step)) + 1
+    if idx < 0:
+        return 0
+    return idx
 
 @njit(   uint32           (PROFILE_FUNC,        float64,           float64,     FLOAT64_1D,  float64, FLOAT64_1D, GRID_LIST, FLOAT64_1D, boolean   ),
          cache=True
@@ -212,18 +217,16 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
         
         # initialize running variables
         radius_prev = 0
-        #igrid = 0
         upper_bound_idx = section_idx_center
 
         # do a for loop towards left, starting from profile center
-        #for radius,nu_step,grid in zip(radia,nu_steps,grids):
         for igrid in range(ngrids):
 
             last_iteration = igrid==ngrids-1
 
             radius,nu_step,grid = radia[igrid],nu_steps[igrid],grids[igrid]
 
-            # get coarser nu_step for get_section_index_
+            # use coarser nu_step for section alignment between grid levels
             nu_step_coarser = nu_steps[igrid+1] if not last_iteration else nu_step
 
             number_of_sections = len(grid)
@@ -250,16 +253,10 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
                 if DEBUG: print('DEBUG: calc_center/left: break loop: left_bound_prev<=nu_start')
                 break
         
-            # get lower bound index
-            #lower_bound_idx = get_section_index_left(nu_start,nu_step,value=left_bound)
             lower_bound_idx_coarser = get_section_index_left(nu_start,nu_step_coarser,value=left_bound)
-            # Calculate index on current grid
-            lower_bound_idx = lower_bound_idx_coarser*2 if not last_iteration else lower_bound_idx_coarser 
+            lower_bound_idx = lower_bound_idx_coarser*2 if not last_iteration else lower_bound_idx_coarser
             if DEBUG: print('DEBUG: calc_center/left: lower_bound_idx_coarser:',lower_bound_idx_coarser)    
             if DEBUG: print('DEBUG: calc_center/left: lower_bound_idx:',lower_bound_idx)
-        
-            # get upper bound index
-            #upper_bound_idx = get_section_index_right(nu_start,nu_step,value=left_bound_prev)
             if DEBUG: print('DEBUG: calc_center/left: upper_bound_idx:',upper_bound_idx)
         
             # calculate profile on the selected part of the grid
@@ -268,12 +265,10 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
             if DEBUG: print('DEBUG: calc_center/left: ncalc:',ncalc)
 
-            # Save left bound for coarser grid for the next iteration
+            # aligned section index on coarser grid for the next iteration
             upper_bound_idx = lower_bound_idx_coarser
 
-            # next loop
             radius_prev = radius
-            #igrid += 1
 
     ####################################################################
     # Loop through ranges of the right side, starting from the center. #
@@ -283,18 +278,16 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
         
         # initialize running variables
         radius_prev = 0
-        #igrid = 0
         lower_bound_idx = section_idx_center
 
         # do a for loop towards right, starting from profile center
-        #for radius,nu_step,grid in zip(radia,nu_steps,grids):
         for igrid in range(ngrids):
 
             last_iteration = igrid==ngrids-1
 
-            radius,nu_step,grid = radia[igrid],nu_steps[igrid],grids[igrid]   
+            radius,nu_step,grid = radia[igrid],nu_steps[igrid],grids[igrid]
 
-            # get coarser nu_step for get_section_index_
+            # use coarser nu_step for section alignment between grid levels
             nu_step_coarser = nu_steps[igrid+1] if not last_iteration else nu_step
 
             number_of_sections = len(grid)
@@ -321,17 +314,12 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
                 if DEBUG: print('DEBUG: calc_center/right: break loop: right_bound_prev>nu_end')
                 break
 
-            # get lower bound index
-            #lower_bound_idx = get_section_index_left(nu_start,nu_step,value=right_bound_prev)
             if DEBUG: print('DEBUG: calc_center/right: lower_bound_idx:',lower_bound_idx)
-    
-            # get upper bound index
-            #upper_bound_idx = get_section_index_right(nu_start,nu_step,value=right_bound)
+
             upper_bound_idx_coarser = get_section_index_right(nu_start,nu_step_coarser,value=right_bound)
-            # Calculate index on current grid
-            upper_bound_idx = upper_bound_idx_coarser*2 if not last_iteration else upper_bound_idx_coarser 
+            upper_bound_idx = upper_bound_idx_coarser*2 if not last_iteration else upper_bound_idx_coarser
             if DEBUG: print('DEBUG: calc_center/right: upper_bound_idx_coarser:',upper_bound_idx_coarser)  
-            if DEBUG: print('DEBUG: calc_center/right: right_bound_idx:',upper_bound_idx)
+            if DEBUG: print('DEBUG: calc_center/right: upper_bound_idx:',upper_bound_idx)
             
             # calculate profile on the selected part of the grid
             ncalc = accumulate_grid(profile_func,profile_center,profile_intensity,profile_params,lower_bound_idx,upper_bound_idx,nu_start,nu_step,grid,DEBUG)    
@@ -339,12 +327,10 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
             if DEBUG: print('DEBUG: calc_center/right: ncalc:',ncalc)
 
-            # Save left bound for coarser grid for the next iteration
+            # aligned section index on coarser grid for the next iteration
             lower_bound_idx = upper_bound_idx_coarser
 
-            # next loop
             radius_prev = radius
-            #igrid += 1
 
     return count
 
