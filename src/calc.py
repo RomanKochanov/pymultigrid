@@ -74,7 +74,7 @@ def _build_multigrid_radia(
 ) -> np.ndarray:
     """Outer radii for each grid level; wing cutoff is included in the last radius."""
     radia = np.array([(2.0 ** i) * mg_t for i in range(ngrids)], dtype=np.float64)
-    radia[-1] += line_cutoff_cm
+    radia[-1] = max(radia[-1],line_cutoff_cm)
     return radia
 
 
@@ -209,6 +209,8 @@ def calculate_spectrum_multigrid(
         nu_range, resolution_coarse, resolution_target
     )
     radia = _build_multigrid_radia(ngrids, line_cutoff_cm, mg_t)
+    
+    print('Calculated radia:',radia)
 
     centers, intensities, paramss = _voigt_line_parameters(
         dsm, lines, T, P, self_broadening_fraction=self_fraction
@@ -219,7 +221,7 @@ def calculate_spectrum_multigrid(
         return nu_grid, np.zeros_like(sigma)
 
     clear_grids(grids)
-    calc_profiles_multigrid(
+    count = calc_profiles_multigrid(
         calc_profile_scalar,
         centers,
         intensities,
@@ -231,6 +233,8 @@ def calculate_spectrum_multigrid(
         DEBUG=False,
         OUTPUT=False,
     )
+    print('Number of calls to profile func:',count)
+    
     interpolation_chain(grids, DEBUG=False)
 
     nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
@@ -297,7 +301,7 @@ def run_calculation(
             f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
             f"multigrid T={mg_t} cm-1, "
             f"temperature={temperature} K, P={pressure} atm, self fraction={self_fraction}"
-        )
+        )        
     else:
         print(
             f"Computing {quantity} ({method}): "
