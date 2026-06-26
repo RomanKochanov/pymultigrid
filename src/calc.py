@@ -12,7 +12,8 @@ from .multigrid import (
     calc_profiles_multigrid,
     clear_grids,
     collapse_grid,
-    create_multigrid_1,
+    create_multigrid_3,
+    derive_multigrid_layout,
     interpolation_chain,
 )
 from .profiles.kuntz.voigt import calc_profile_scalar
@@ -20,9 +21,8 @@ from .profiles.kuntz.voigt import calc_profile_scalar
 DEFAULT_MOLE_FRACTION = 400e-6
 DEFAULT_LINE_CUTOFF_CM = 25.0
 DEFAULT_INTENSITY_THRESHOLD = 1e-30
-DEFAULT_MULTIGRID_NGRIDS = 8
-DEFAULT_MULTIGRID_NU_DELTA = 300.0
-DEFAULT_MULTIGRID_NSECT_COARSE = 10
+DEFAULT_MULTIGRID_RESOLUTION_COARSE = 30.0
+DEFAULT_MULTIGRID_RESOLUTION_TARGET = 0.25
 DEFAULT_MULTIGRID_T = 0.7
 DEFAULT_NU_STEP = 0.01
 
@@ -189,6 +189,7 @@ def calculate_spectrum_dsm(
 
 def calculate_spectrum_multigrid(
     nu_min: float,
+    nu_max: float,
     lines: List[SpectralLine],
     T: float,
     P: float,
@@ -197,14 +198,16 @@ def calculate_spectrum_multigrid(
     self_fraction: float = 0.0,
     mole_fraction: float = DEFAULT_MOLE_FRACTION,
     line_cutoff_cm: float = DEFAULT_LINE_CUTOFF_CM,
-    ngrids: int = DEFAULT_MULTIGRID_NGRIDS,
-    nu_delta: float = DEFAULT_MULTIGRID_NU_DELTA,
-    nsect_coarse: int = DEFAULT_MULTIGRID_NSECT_COARSE,
+    resolution_coarse: float = DEFAULT_MULTIGRID_RESOLUTION_COARSE,
+    resolution_target: float = DEFAULT_MULTIGRID_RESOLUTION_TARGET,
     mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> Tuple[np.ndarray, np.ndarray]:
     dsm = DSM()
     nu_start = nu_min
-    grids, nu_steps = create_multigrid_1(ngrids, nu_delta, nsect_coarse)
+    nu_range = nu_max - nu_min
+    grids, nu_steps, nu_delta, nsect_coarse, ngrids = create_multigrid_3(
+        nu_range, resolution_coarse, resolution_target
+    )
     radia = _build_multigrid_radia(ngrids, line_cutoff_cm, mg_t)
 
     centers, intensities, paramss = _voigt_line_parameters(
@@ -251,9 +254,8 @@ def run_calculation(
     nu_step: Optional[float],
     output: str,
     abscoef: bool,
-    ngrids: int = DEFAULT_MULTIGRID_NGRIDS,
-    nu_delta: float = DEFAULT_MULTIGRID_NU_DELTA,
-    nsect_coarse: int = DEFAULT_MULTIGRID_NSECT_COARSE,
+    resolution_coarse: float = DEFAULT_MULTIGRID_RESOLUTION_COARSE,
+    resolution_target: float = DEFAULT_MULTIGRID_RESOLUTION_TARGET,
     mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> None:
     par_path = Path(par_file)
@@ -283,10 +285,16 @@ def run_calculation(
 
     quantity = "absorption coefficient" if abscoef else "cross-section"
     if method == "multigrid":
+        nu_range = nu_max - nu_min
+        nu_delta, nsect_coarse, ngrids = derive_multigrid_layout(
+            nu_range, resolution_coarse, resolution_target
+        )
         print(
             f"Computing {quantity} ({method}): "
             f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, "
-            f"ngrids={ngrids}, nu_delta={nu_delta}, nsect_coarse={nsect_coarse}, "
+            f"resolution_coarse={resolution_coarse} cm-1, "
+            f"resolution_target={resolution_target} cm-1, "
+            f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
             f"multigrid T={mg_t} cm-1, "
             f"temperature={temperature} K, P={pressure} atm, self fraction={self_fraction}"
         )
@@ -310,14 +318,14 @@ def run_calculation(
     elif method == "multigrid":
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,
+            nu_max,
             lines,
             temperature,
             pressure,
             abscoef=abscoef,
             self_fraction=self_fraction,
-            ngrids=ngrids,
-            nu_delta=nu_delta,
-            nsect_coarse=nsect_coarse,
+            resolution_coarse=resolution_coarse,
+            resolution_target=resolution_target,
             mg_t=mg_t,
         )
     else:

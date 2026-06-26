@@ -547,6 +547,36 @@ def create_multigrid_2(ngrids,nu_delta,nu_step_finest):
         nu_step *= 2
     return grids, nu_steps
 
+def derive_multigrid_layout(nu_range, resolution_coarse, resolution_target):
+    """
+    Derive legacy multigrid layout parameters from resolution-based inputs.
+
+    resolution = section size = 2 * grid step
+    """
+    nsect_coarse = int(np.ceil(nu_range / resolution_coarse))
+    nu_delta = nsect_coarse * resolution_coarse
+    ngrids = int(np.log2(resolution_coarse / resolution_target)) + 2
+    return nu_delta, nsect_coarse, ngrids
+
+def create_multigrid_3(nu_range, resolution_coarse, resolution_target):
+    """
+    Create multigrid from spectral range and target resolutions.
+
+    Inputs:
+       nu_range - total spectral range in cm-1
+       resolution_coarse - section size on the coarsest grid in cm-1
+       resolution_target - desired finest section size in cm-1 (actual finest
+           section size is the first one below this target)
+
+    Returns:
+       grids, nu_steps, nu_delta, nsect_coarse, ngrids
+    """
+    nu_delta, nsect_coarse, ngrids = derive_multigrid_layout(
+        nu_range, resolution_coarse, resolution_target
+    )
+    grids, nu_steps = create_multigrid_1(ngrids, nu_delta, nsect_coarse)
+    return grids, nu_steps, nu_delta, nsect_coarse, ngrids
+
 @njit(   uint32  (float64, uint32, float64),
          cache=True
 )
@@ -560,7 +590,7 @@ def fit_number_of_grids(nu_delta,nsect_coarse,nu_step_thresh):
     
     return ngrids
 
-def print_multigrid_statistics(nu_delta,grids,nu_steps):
+def print_multigrid_statistics(grids,nu_steps):
     """
     For each grid in the multigrid system, print its step, section step, 
     step size, and number of sections.
