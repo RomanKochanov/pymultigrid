@@ -126,6 +126,13 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="mg_t",
         help="Multigrid base radius T in cm-1 (default: 0.7).",
     )
+    calc_parser.add_argument(
+        "--minimal-cutoff",
+        type=float,
+        default=25.0,
+        dest="minimal_cutoff",
+        help="Line wing cutoff in cm-1 (default: 25).",
+    )
 
     return parser
 
@@ -166,6 +173,7 @@ def main() -> None:
             resolution_coarse=args.resolution_coarse,
             resolution_target=args.resolution_target,
             mg_t=args.mg_t,
+            minimal_cutoff=args.minimal_cutoff,
         )
         return
 

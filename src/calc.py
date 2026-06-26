@@ -261,6 +261,7 @@ def run_calculation(
     resolution_coarse: float = DEFAULT_MULTIGRID_RESOLUTION_COARSE,
     resolution_target: float = DEFAULT_MULTIGRID_RESOLUTION_TARGET,
     mg_t: float = DEFAULT_MULTIGRID_T,
+    minimal_cutoff: float = DEFAULT_LINE_CUTOFF_CM,
 ) -> None:
     par_path = Path(par_file)
     if not par_path.is_file():
@@ -299,13 +300,14 @@ def run_calculation(
             f"resolution_coarse={resolution_coarse} cm-1, "
             f"resolution_target={resolution_target} cm-1, "
             f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
-            f"multigrid T={mg_t} cm-1, "
+            f"multigrid T={mg_t} cm-1, minimal_cutoff={minimal_cutoff} cm-1, "
             f"temperature={temperature} K, P={pressure} atm, self fraction={self_fraction}"
         )        
     else:
         print(
             f"Computing {quantity} ({method}): "
             f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, step {step} cm-1, "
+            f"minimal_cutoff={minimal_cutoff} cm-1, "
             f"T={temperature} K, P={pressure} atm, self fraction={self_fraction}"
         )
 
@@ -318,6 +320,7 @@ def run_calculation(
             pressure,
             abscoef=abscoef,
             self_fraction=self_fraction,
+            line_cutoff_cm=minimal_cutoff,
         )
     elif method == "multigrid":
         nu_grid, values = calculate_spectrum_multigrid(
@@ -328,6 +331,7 @@ def run_calculation(
             pressure,
             abscoef=abscoef,
             self_fraction=self_fraction,
+            line_cutoff_cm=minimal_cutoff,
             resolution_coarse=resolution_coarse,
             resolution_target=resolution_target,
             mg_t=mg_t,
