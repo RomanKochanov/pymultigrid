@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -165,8 +166,9 @@ def calculate_spectrum_dsm(
     line_cutoff_cm: float = DEFAULT_LINE_CUTOFF_CM,
 ) -> np.ndarray:
     dsm = DSM()
+    t0 = time.perf_counter()
     if abscoef:
-        return dsm.calculate_absorption_coefficient(
+        values, profile_call_count = dsm.calculate_absorption_coefficient(
             nu_grid,
             lines,
             T,
@@ -175,16 +177,23 @@ def calculate_spectrum_dsm(
             self_broadening_fraction=self_fraction,
             line_cutoff_cm=line_cutoff_cm,
             wing_correction="none",
+            return_profile_call_count=True,
         )
-    return dsm.calculate_absorption_cross_section(
-        nu_grid,
-        lines,
-        T,
-        P,
-        self_broadening_fraction=self_fraction,
-        line_cutoff_cm=line_cutoff_cm,
-        wing_correction="none",
-    )
+    else:
+        values, profile_call_count = dsm.calculate_absorption_cross_section(
+            nu_grid,
+            lines,
+            T,
+            P,
+            self_broadening_fraction=self_fraction,
+            line_cutoff_cm=line_cutoff_cm,
+            wing_correction="none",
+            return_profile_call_count=True,
+        )
+    elapsed_s = time.perf_counter() - t0
+    print(f"Number of calls to profile func: {profile_call_count}")
+    print(f"Calculation elapsed time: {elapsed_s:.3f} s")
+    return values
 
 
 def calculate_spectrum_multigrid(
@@ -203,14 +212,15 @@ def calculate_spectrum_multigrid(
     mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> Tuple[np.ndarray, np.ndarray]:
     dsm = DSM()
+    t0 = time.perf_counter()
     nu_start = nu_min
     nu_range = nu_max - nu_min
     grids, nu_steps, nu_delta, nsect_coarse, ngrids = create_multigrid_3(
         nu_range, resolution_coarse, resolution_target
     )
     radia = _build_multigrid_radia(ngrids, line_cutoff_cm, mg_t)
-    
-    print('Calculated radia:',radia)
+
+    print("Calculated radia:", radia)
 
     centers, intensities, paramss = _voigt_line_parameters(
         dsm, lines, T, P, self_broadening_fraction=self_fraction
@@ -218,10 +228,13 @@ def calculate_spectrum_multigrid(
 
     if len(centers) == 0:
         nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
+        elapsed_s = time.perf_counter() - t0
+        print("Number of calls to profile func: 0")
+        print(f"Calculation elapsed time: {elapsed_s:.3f} s")
         return nu_grid, np.zeros_like(sigma)
 
     clear_grids(grids)
-    count = calc_profiles_multigrid(
+    profile_call_count = calc_profiles_multigrid(
         calc_profile_scalar,
         centers,
         intensities,
@@ -233,8 +246,8 @@ def calculate_spectrum_multigrid(
         DEBUG=False,
         OUTPUT=False,
     )
-    print('Number of calls to profile func:',count)
-    
+    print(f"Number of calls to profile func: {profile_call_count}")
+
     interpolation_chain(grids, DEBUG=False)
 
     nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0])
@@ -243,6 +256,9 @@ def calculate_spectrum_multigrid(
         const = dsm.const
         n_total = (P * const.atm_to_pa) / (const.k_B_SI * T) / 1e6
         sigma = sigma * n_total * mole_fraction
+
+    elapsed_s = time.perf_counter() - t0
+    print(f"Calculation elapsed time: {elapsed_s:.3f} s")
 
     return nu_grid, sigma
 

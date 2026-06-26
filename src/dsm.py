@@ -324,8 +324,9 @@ class DSM:
                                            P: float,
                                            self_broadening_fraction: float = 0.0,
                                            line_cutoff_cm: float = 25.0,
-                                           wing_correction: str = 'none'
-                                           ) -> np.ndarray:
+                                           wing_correction: str = 'none',
+                                           return_profile_call_count: bool = False,
+                                           ):
         """
         Calculate monochromatic absorption cross-section sigma(nu) [cm2/molecule].
 
@@ -360,9 +361,16 @@ class DSM:
         -------
         sigma : np.ndarray, shape (len(nu_grid),), units cm2/molecule
                 Integral of sigma over all nu equals the line intensity S(T).
+        profile_call_count : int, optional
+                Number of scalar-equivalent profile evaluations (grid points
+                within the wing cutoff per line). Returned only when
+                return_profile_call_count is True.
         """
         if not lines:
-            return np.zeros_like(nu_grid)
+            sigma = np.zeros_like(nu_grid)
+            if return_profile_call_count:
+                return sigma, 0
+            return sigma
 
         sigma  = np.zeros(len(nu_grid), dtype=float)
         P_self = P * self_broadening_fraction
@@ -429,12 +437,15 @@ class DSM:
         # ------------------------------------------------------------------
         # OPTIMISATION 4: searchsorted for O(log N_grid) window finding.
         # ------------------------------------------------------------------
+        profile_call_count = 0
         for i in valid_idx:
             nu0     = nu_arr[i]
             lo      = np.searchsorted(nu_grid, nu0 - line_cutoff_cm)
             hi      = np.searchsorted(nu_grid, nu0 + line_cutoff_cm, side='right')
             if lo >= hi:
                 continue
+
+            profile_call_count += hi - lo
 
             x       = nu_grid[lo:hi] - nu0
             profile = LineShapes.voigt_normalized(x, gamma_L_arr[i], gamma_D_arr[i])
@@ -444,6 +455,8 @@ class DSM:
 
             sigma[lo:hi] += S_T_arr[i] * profile
 
+        if return_profile_call_count:
+            return sigma, profile_call_count
         return sigma
 
     def calculate_absorption_coefficient(self,
@@ -454,8 +467,9 @@ class DSM:
                                          mole_fraction: float,
                                          self_broadening_fraction: float = 0.0,
                                          line_cutoff_cm: float = 25.0,
-                                         wing_correction: str = 'none'
-                                         ) -> np.ndarray:
+                                         wing_correction: str = 'none',
+                                         return_profile_call_count: bool = False,
+                                         ):
         """
         Monochromatic volume absorption coefficient alpha(nu) [cm-1].
 
@@ -477,15 +491,19 @@ class DSM:
         -------
         alpha : np.ndarray, shape (len(nu_grid),), units cm-1
         """
-        sigma   = self.calculate_absorption_cross_section(
+        sigma, profile_call_count = self.calculate_absorption_cross_section(
                       nu_grid, lines, T, P,
                       self_broadening_fraction=self_broadening_fraction,
                       line_cutoff_cm=line_cutoff_cm,
-                      wing_correction=wing_correction)
+                      wing_correction=wing_correction,
+                      return_profile_call_count=True)
         # Number density of total air [molecules / cm3]
         # n = P [Pa] / (k_B [J/K] * T [K])  ->  [molecules / m3]  /1e6 -> [/cm3]
         n_total = (P * self.const.atm_to_pa) / (self.const.k_B_SI * T) / 1e6
-        return sigma * n_total * mole_fraction
+        alpha = sigma * n_total * mole_fraction
+        if return_profile_call_count:
+            return alpha, profile_call_count
+        return alpha
 
 
 # ==============================================================================
