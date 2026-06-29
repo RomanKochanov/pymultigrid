@@ -90,13 +90,11 @@ class HITRANReader:
     """Reader for fixed-width HITRAN .par line lists."""
 
     @staticmethod
-    def _parse_line(line: str, molecule_id: int) -> Optional[SpectralLine]:
+    def _parse_line(line: str) -> Optional[SpectralLine]:
         if len(line) < 67:
             return None
         try:
             mol_id = int(line[0:2].strip())
-            if mol_id != molecule_id:
-                return None
                 
             iso_id = int(line[2:3].strip())
             if iso_id==0: iso_id = 10
@@ -129,14 +127,13 @@ class HITRANReader:
 
     @staticmethod
     def read_par_file(file_path: str,
-                      molecule_id: int,
                       wavenumber_min: float,
                       wavenumber_max: float,
                       intensity_threshold: float = 0.0) -> List[SpectralLine]:
         lines: List[SpectralLine] = []
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             for raw in f:
-                line = HITRANReader._parse_line(raw, molecule_id)
+                line = HITRANReader._parse_line(raw)
                 if line is None:
                     continue
                 if line.nu < wavenumber_min or line.nu > wavenumber_max:

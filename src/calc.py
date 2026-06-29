@@ -24,7 +24,8 @@ from .profiles.kuntz.voigt import calc_profile_scalar
 
 DEFAULT_MOLE_FRACTION = 400e-6
 DEFAULT_LINE_CUTOFF_CM = 25.0
-DEFAULT_INTENSITY_THRESHOLD = 1e-30
+#DEFAULT_INTENSITY_THRESHOLD = 1e-30
+DEFAULT_INTENSITY_THRESHOLD = 0.0
 DEFAULT_MULTIGRID_RESOLUTION_COARSE = 30.0
 DEFAULT_MULTIGRID_RESOLUTION_TARGET = 0.25
 DEFAULT_MULTIGRID_T = 0.7
@@ -53,8 +54,7 @@ def scan_par_file(file_path: str) -> Tuple[float, float, int]:
     if not mol_counts:
         raise ValueError(f"No spectral lines found in {file_path}")
 
-    molecule_id = max(mol_counts, key=mol_counts.get)
-    return nu_min, nu_max, molecule_id
+    return nu_min, nu_max
 
 
 def build_nu_grid(nu_min: float, nu_max: float, nu_step: float) -> np.ndarray:
@@ -266,7 +266,7 @@ def calculate_spectrum_multigrid(
     elapsed_s = time.perf_counter() - t0
     print(f"Total calculation elapsed time: {elapsed_s:.3f} s")
     
-    calc_profiles_multigrid.parallel_diagnostics(level=4)
+    #calc_profiles_multigrid.parallel_diagnostics(level=4)
 
     return nu_grid, sigma
 
@@ -292,16 +292,15 @@ def run_calculation(
         raise FileNotFoundError(f"Input line list not found: {par_path}")
 
     if nu_range is None:
-        nu_min, nu_max, molecule_id = scan_par_file(str(par_path))
+        nu_min, nu_max = scan_par_file(str(par_path))
     else:
         nu_min, nu_max = nu_range
-        _, _, molecule_id = scan_par_file(str(par_path))
+        _, _, = scan_par_file(str(par_path))
 
     step = DEFAULT_NU_STEP if nu_step is None else nu_step
 
     lines = HITRANReader.read_par_file(
         str(par_path),
-        molecule_id=molecule_id,
         wavenumber_min=nu_min,
         wavenumber_max=nu_max,
         intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
@@ -309,7 +308,7 @@ def run_calculation(
     if not lines:
         raise RuntimeError(
             f"No spectral lines loaded from {par_path} "
-            f"(molecule_id={molecule_id}, range {nu_min}-{nu_max} cm-1)."
+            f"range {nu_min}-{nu_max} cm-1)."
         )
 
     quantity = "absorption coefficient" if abscoef else "cross-section"
