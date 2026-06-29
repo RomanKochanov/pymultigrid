@@ -9,7 +9,9 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from .dsm import DSM, HITRANReader, MOLECULAR_MASSES, SpectralLine
-from .multigrid import (
+
+from .multigrid_parallel_cpu import (
+#from .multigrid import (
     calc_profiles_multigrid,
     clear_grids,
     collapse_grid,
@@ -17,6 +19,7 @@ from .multigrid import (
     derive_multigrid_layout,
     interpolation_chain,
 )
+
 from .profiles.kuntz.voigt import calc_profile_scalar
 
 DEFAULT_MOLE_FRACTION = 400e-6
@@ -222,9 +225,12 @@ def calculate_spectrum_multigrid(
 
     print("Calculated radia:", radia)
 
+    t = time.perf_counter()
     centers, intensities, paramss = _voigt_line_parameters(
         dsm, lines, T, P, self_broadening_fraction=self_fraction
     )
+    elapsed_s = time.perf_counter() - t
+    print(f"Parameter calculation elapsed time: {elapsed_s:.3f} s")
 
     if len(centers) == 0:
         nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
@@ -258,7 +264,9 @@ def calculate_spectrum_multigrid(
         sigma = sigma * n_total * mole_fraction
 
     elapsed_s = time.perf_counter() - t0
-    print(f"Calculation elapsed time: {elapsed_s:.3f} s")
+    print(f"Total calculation elapsed time: {elapsed_s:.3f} s")
+    
+    calc_profiles_multigrid.parallel_diagnostics(level=4)
 
     return nu_grid, sigma
 
