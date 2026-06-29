@@ -10,7 +10,8 @@ import numpy as np
 
 from .dsm import DSM, HITRANReader, MOLECULAR_MASSES, SpectralLine
 
-from .multigrid_parallel_cpu import (
+from .multigrid_parallel2_cpu import (
+#from .multigrid_parallel_cpu import (
 #from .multigrid import (
     calc_profiles_multigrid,
     clear_grids,
