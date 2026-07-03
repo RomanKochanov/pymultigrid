@@ -14,12 +14,18 @@ from .reader import HITRANReader
 #from .multigrid_parallel2_cpu import (
 #from .multigrid_parallel_cpu import (
 from .multigrid import (
-    calc_profiles_multigrid,
+    calc_profiles_multigrid as calc_profiles_multigrid_serial,
     clear_grids,
     collapse_grid,
     create_multigrid_3,
     derive_multigrid_layout,
     interpolation_chain,
+)
+from .multigrid_parallel_cpu import (
+    calc_profiles_multigrid as calc_profiles_multigrid_parallel1,
+)
+from .multigrid_parallel2_cpu import (
+    calc_profiles_multigrid as calc_profiles_multigrid_parallel2,
 )
 
 from .profiles.kuntz import (
@@ -38,6 +44,12 @@ DEFAULT_MULTIGRID_RESOLUTION_COARSE = 30.0
 DEFAULT_MULTIGRID_RESOLUTION_TARGET = 0.25
 DEFAULT_MULTIGRID_T = 0.7
 DEFAULT_NU_STEP = 0.01
+
+MULTIGRID_METHODS = {
+    "multigrid": calc_profiles_multigrid_serial,
+    "multigrid_parallel_1": calc_profiles_multigrid_parallel1,
+    "multigrid_parallel_2": calc_profiles_multigrid_parallel2,
+}
 
 
 def scan_par_file(file_path: str) -> Tuple[float, float, int]:
@@ -135,7 +147,6 @@ def calculate_spectrum_dsm(
 def calculate_spectrum_multigrid(
     nu_min: float,
     nu_max: float,
-    #lines: List[SpectralLine],
     molec_ids: List[int],
     local_iso_ids: List[int],
     profile_centers: List[float],
@@ -144,6 +155,7 @@ def calculate_spectrum_multigrid(
     T: float,
     P: float,
     *,
+    variant: str = "multigrid",
     abscoef: bool = False,
     self_fraction: float = 0.0,
     mole_fraction: float = DEFAULT_MOLE_FRACTION,
@@ -152,6 +164,12 @@ def calculate_spectrum_multigrid(
     resolution_target: float = DEFAULT_MULTIGRID_RESOLUTION_TARGET,
     mg_t: float = DEFAULT_MULTIGRID_T,
 ) -> Tuple[np.ndarray, np.ndarray]:
+    if variant not in MULTIGRID_METHODS:
+        raise ValueError(
+            f"Unknown multigrid variant {variant!r}; "
+            f"expected one of {sorted(MULTIGRID_METHODS)}"
+        )
+    calc_profiles_multigrid = MULTIGRID_METHODS[variant]
     dsm = DSM()
     t0 = time.perf_counter()
     nu_start = nu_min
@@ -268,7 +286,7 @@ def run_calculation(
         )
 
     quantity = "absorption coefficient" if abscoef else "cross-section"
-    if method == "multigrid":
+    if method in MULTIGRID_METHODS:
         nu_range = nu_max - nu_min
         nu_delta, nsect_coarse, ngrids = derive_multigrid_layout(
             nu_range, resolution_coarse, resolution_target
@@ -281,7 +299,7 @@ def run_calculation(
             f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
             f"multigrid T={mg_t} cm-1, minimal_cutoff={minimal_cutoff} cm-1, "
             f"temperature={temperature} K, P={pressure} atm, self fraction={self_fraction}"
-        )        
+        )
     else:
         print(
             f"Computing {quantity} ({method}): "
@@ -296,11 +314,10 @@ def run_calculation(
         )
         # nu_grid = build_nu_grid(nu_min, nu_max, step)
         # values = calculate_spectrum_dsm(...)
-    elif method == "multigrid":
+    elif method in MULTIGRID_METHODS:
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,
             nu_max,
-            #lines,
             molec_ids,
             local_iso_ids,
             profile_centers,
@@ -308,6 +325,7 @@ def run_calculation(
             db_paramss,
             temperature,
             pressure,
+            variant=method,
             abscoef=abscoef,
             self_fraction=self_fraction,
             line_cutoff_cm=minimal_cutoff,

@@ -45,9 +45,12 @@ def _build_parser() -> argparse.ArgumentParser:
     calc_parser.add_argument(
         "-m",
         "--method",
-        choices=("dsm", "multigrid"),
-        default="dsm",
-        help="Calculation method (default: dsm).",
+        choices=("dsm", "multigrid", "multigrid_parallel_1", "multigrid_parallel_2"),
+        default="multigrid",
+        help=(
+            "Calculation method: multigrid (serial), multigrid_parallel_1 "
+            "(shared grids + atomics), multigrid_parallel_2 (thread-private grids)."
+        ),
     )
     calc_parser.add_argument(
         "-i",
