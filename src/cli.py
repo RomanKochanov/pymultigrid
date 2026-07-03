@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .calc import run_calculation
+from .calc import run_calculation, run_calculation_hapi
 
 
 def _demo_names() -> list[str]:
@@ -45,7 +45,8 @@ def _build_parser() -> argparse.ArgumentParser:
     calc_parser.add_argument(
         "-m",
         "--method",
-        choices=("dsm", "multigrid", "multigrid_parallel_1", "multigrid_parallel_2"),
+        choices=("dsm", "multigrid", "multigrid_parallel_1", "multigrid_parallel_2", 
+                 "hapi", "hapi2"),
         default="multigrid",
         help=(
             "Calculation method: multigrid (serial), multigrid_parallel_1 "
@@ -162,22 +163,46 @@ def main() -> None:
         return
 
     if args.command == "calc":
+        
         nu_range = tuple(args.range) if args.range is not None else None
-        run_calculation(
-            method=args.method,
-            par_file=args.input,
-            temperature=args.temperature,
-            pressure=args.pressure,
-            self_fraction=args.fraction,
-            nu_range=nu_range,
-            nu_step=args.step,
-            output=args.output,
-            abscoef=args.abscoef,
-            resolution_coarse=args.resolution_coarse,
-            resolution_target=args.resolution_target,
-            mg_t=args.mg_t,
-            minimal_cutoff=args.minimal_cutoff,
-        )
+        
+        if args.method in ["dsm", "multigrid", "multigrid_parallel_1", "multigrid_parallel_2"]:
+        
+            run_calculation(
+                method=args.method,
+                par_file=args.input,
+                temperature=args.temperature,
+                pressure=args.pressure,
+                self_fraction=args.fraction,
+                nu_range=nu_range,
+                nu_step=args.step,
+                output=args.output,
+                abscoef=args.abscoef,
+                resolution_coarse=args.resolution_coarse,
+                resolution_target=args.resolution_target,
+                mg_t=args.mg_t,
+                minimal_cutoff=args.minimal_cutoff,
+            )
+            
+        elif args.method in ["hapi", "hapi2"]:
+            
+            run_calculation_hapi(
+                method=args.method,
+                par_file=args.input,
+                temperature=args.temperature,
+                pressure=args.pressure,
+                self_fraction=args.fraction,
+                nu_range=nu_range,
+                nu_step=args.step,
+                output=args.output,
+                abscoef=args.abscoef,
+                minimal_cutoff=args.minimal_cutoff,
+            )
+            
+        else:
+            
+            raise Exception('unknown method:',args.method)
+
         return
 
     parser.print_help()

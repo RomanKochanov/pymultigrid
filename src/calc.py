@@ -341,3 +341,57 @@ def run_calculation(
 
     save_two_column_spectrum(output, nu_grid, values)
     print(f"Saved {len(nu_grid)} points to {output}")
+
+
+def run_calculation_hapi(
+    *,
+    method: str,
+    par_file: str,
+    temperature: float,
+    pressure: float,
+    self_fraction: float,
+    nu_range: Optional[Tuple[float, float]],
+    nu_step: Optional[float],
+    output: str,
+    abscoef: bool,
+    minimal_cutoff: float = DEFAULT_LINE_CUTOFF_CM,
+) -> None:
+    par_path = Path(par_file)
+    if not par_path.is_file():
+        raise FileNotFoundError(f"Input line list not found: {par_path}")
+
+    if nu_range is None:
+        nu_min, nu_max = scan_par_file(str(par_path))
+    else:
+        nu_min, nu_max = nu_range
+        _, _, = scan_par_file(str(par_path))
+
+    step = DEFAULT_NU_STEP if nu_step is None else nu_step
+    
+    import os
+    import hapi as h
+    
+    filestem,ext = os.path.splitext(par_file); ext=ext[1:]
+    h.storage2cache(filestem,ext=ext)
+    
+    if method=='hapi':
+        abscoef = h.absorptionCoefficient_Voigt        
+    elif method=='hapi2':
+        import hapi2 as h2
+        abscoef = h2.opacity.lbl.numba.absorptionCoefficient_Voigt
+    else:
+        raise Exception('unknown method:',method)
+        
+    wngrid = np.arange(nu_min,nu_max,step)
+    
+    nu_grid,values = abscoef(
+        SourceTables = filestem,
+        WavenumberGrid = wngrid,
+        WavenumberWing = minimal_cutoff,
+        Diluent = {'air':1-self_fraction,'self':self_fraction},
+        Environment = {'T':temperature, 'p':pressure},
+        HITRAN_units = not abscoef,
+    )
+
+    save_two_column_spectrum(output, nu_grid, values)
+    print(f"Saved {len(nu_grid)} points to {output}")
