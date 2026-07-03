@@ -178,7 +178,7 @@ def calc_profile_scalar(wavenumber, center, intensity, params):
     Gamma = params[1]
     Delta = params[2]
     return voigt(
-        wavenumber - center + Delta,
+        wavenumber - (center + Delta),
         GammaD,
         Gamma,
         intensity,
@@ -210,7 +210,7 @@ def calc_profile_array(wavenumbers, center, intensity, params):
     profile = np.empty(wavenumbers.size, dtype=np.float64)
     for i in range(wavenumbers.size):
         profile[i] = voigt(
-            wavenumbers[i] - center + Delta,
+            wavenumbers[i] - (center + Delta),
             GammaD,
             Gamma,
             intensity,
