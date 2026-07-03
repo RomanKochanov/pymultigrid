@@ -28,9 +28,8 @@ from .multigrid_parallel2_cpu import (
     calc_profiles_multigrid as calc_profiles_multigrid_parallel2,
 )
 
-from .profiles.kuntz import (
-    build_doppler_factors,
-    build_partition_ratios,
+from .profiles.kuntz.voigt import (
+    build_line_param_lookup,
     calc_profile_scalar,
     calc_params,
     get_indexes,
@@ -189,8 +188,9 @@ def calculate_spectrum_multigrid(
         return nu_grid, np.zeros_like(sigma)
 
     par_indices = get_indexes(HITRANReader.header)
-    partition_ratios = build_partition_ratios(molec_ids, local_iso_ids, T)
-    doppler_factors = build_doppler_factors(molec_ids, local_iso_ids, T)
+    pair_index, partition_ratios_lut, doppler_factors_lut = build_line_param_lookup(
+        molec_ids, local_iso_ids, T
+    )
     P_self = P * self_fraction
 
     clear_grids(grids)
@@ -201,8 +201,11 @@ def calculate_spectrum_multigrid(
         profile_intensities,
         db_paramss,
         par_indices,
-        partition_ratios,
-        doppler_factors,
+        molec_ids,
+        local_iso_ids,
+        pair_index,
+        partition_ratios_lut,
+        doppler_factors_lut,
         T,
         P,
         P_self,

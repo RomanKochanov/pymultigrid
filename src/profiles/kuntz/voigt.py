@@ -3,12 +3,22 @@
 import math
 
 import numpy as np
-from numba import float64, int32, njit
+from numba import float64, int32, njit, uint32
 from numba.types import Tuple
 
 from ..constants import T_ref, c, c2, k_B, Na
 from ...utils import tips
 from ...utils.iso import ISO
+
+_MAX_MOLEC_ID = 0
+_MAX_LOCAL_ISO_ID = 0
+for _m, _i in ISO:
+    if _m > _MAX_MOLEC_ID:
+        _MAX_MOLEC_ID = _m
+    if _i > _MAX_LOCAL_ISO_ID:
+        _MAX_LOCAL_ISO_ID = _i
+MAX_MOLEC_ID = _MAX_MOLEC_ID
+MAX_LOCAL_ISO_ID = _MAX_LOCAL_ISO_ID
 
 NUMBA_FASTMATH = True
 NUMBA_CACHE = True
@@ -215,8 +225,11 @@ def calc_profile_array(wavenumbers, center, intensity, params):
         float64,
         float64[:],
         int32[:],
-        float64,
-        float64,
+        uint32,
+        uint32,
+        int32[:, :],
+        float64[:],
+        float64[:],
         float64,
     ),
     cache=NUMBA_CACHE,
@@ -229,8 +242,11 @@ def calc_params(
     S,
     db_params,
     par_indexes,
-    partition_ratio,
-    doppler_factor,
+    molec_id,
+    local_iso_id,
+    pair_index,
+    partition_ratios_lut,
+    doppler_factors_lut,
     P_self,
 ):
     """
@@ -238,9 +254,13 @@ def calc_params(
 
     Returns center (unshifted), intensity S(T), and params [GammaD, GammaL, Delta].
 
-    Partition sums and Doppler prefactors must be supplied from precomputed
-    per-line arrays (see build_partition_ratios / build_doppler_factors).
+    Partition ratio and Doppler prefactor are read from compact lookup tables
+    indexed by (molec_id, local_iso_id); see build_line_param_lookup.
     """
+    lut_idx = pair_index[molec_id, local_iso_id]
+    partition_ratio = partition_ratios_lut[lut_idx]
+    doppler_factor = doppler_factors_lut[lut_idx]
+
     gamma_air = db_params[par_indexes[0]]
     gamma_self = db_params[par_indexes[1]]
     elower = db_params[par_indexes[2]]
@@ -280,46 +300,58 @@ def calc_params(
     return nu, intensity, profile_params
 
 
-def build_partition_ratios(molec_ids, local_iso_ids, T, T_ref_value=T_ref):
-    """
-    Precompute Q_ref / Q_T for each line, calling TIPS only once per (M, I) pair.
-    """
-    nlines = len(molec_ids)
-    partition_ratios = np.empty(nlines, dtype=np.float64)
-    cache = {}
-    for i in range(nlines):
-        key = (int(molec_ids[i]), int(local_iso_ids[i]))
-        if key not in cache:
-            Q_T = tips.TIPS_2025(key[0], key[1], T)
-            if T_ref_value == T:
-                Q_ref = Q_T
-            else:
-                Q_ref = tips.TIPS_2025(key[0], key[1], T_ref_value)
-            cache[key] = Q_ref / Q_T if Q_T > 0.0 else 1.0
-        partition_ratios[i] = cache[key]
-    return partition_ratios
+def _collect_unique_molecule_isotopologue_pairs(molec_ids, local_iso_ids):
+    """Return sorted unique (M, I) pairs present in the line list."""
+    seen = set()
+    for i in range(len(molec_ids)):
+        seen.add((int(molec_ids[i]), int(local_iso_ids[i])))
+    return sorted(seen)
 
 
-def build_doppler_factors(molec_ids, local_iso_ids, T):
+def build_line_param_lookup(molec_ids, local_iso_ids, T, T_ref_value=T_ref):
     """
-    Precompute sqrt(2 k_B T ln2 / (m c^2)) for each line, once per (M, I) pair.
+    Build compact (molec_id, local_iso_id) lookup tables for multigrid.
+
+    Returns
+    -------
+    pair_index : int32[MAX_MOLEC_ID + 1, MAX_LOCAL_ISO_ID + 1]
+        Maps (M, I) to a compact LUT row, or -1 if absent.
+    partition_ratios_lut : float64[n_pairs]
+        Q_ref / Q_T for each unique (M, I) pair at the given temperature.
+    doppler_factors_lut : float64[n_pairs]
+        sqrt(2 k_B T ln2 / (m c^2)) for each unique (M, I) pair.
     """
-    nlines = len(molec_ids)
-    doppler_factors = np.empty(nlines, dtype=np.float64)
-    cache = {}
+    unique_pairs = _collect_unique_molecule_isotopologue_pairs(molec_ids, local_iso_ids)
+    n_pairs = len(unique_pairs)
+
+    pair_index = np.full(
+        (MAX_MOLEC_ID + 1, MAX_LOCAL_ISO_ID + 1),
+        -1,
+        dtype=np.int32,
+    )
+    partition_ratios_lut = np.empty(n_pairs, dtype=np.float64)
+    doppler_factors_lut = np.empty(n_pairs, dtype=np.float64)
+
     ln2 = math.log(2.0)
-    for i in range(nlines):
-        key = (int(molec_ids[i]), int(local_iso_ids[i]))
-        if key not in cache:
-            iso_entry = ISO.get(key)
-            if iso_entry is None:
-                molar_mass = 44.0
-            else:
-                molar_mass = iso_entry[2]
-            m = molar_mass / Na
-            cache[key] = math.sqrt(2.0 * k_B * T * ln2 / (m * c * c))
-        doppler_factors[i] = cache[key]
-    return doppler_factors
+    for idx, (m, iso) in enumerate(unique_pairs):
+        pair_index[m, iso] = idx
+
+        Q_T = tips.TIPS_2025(m, iso, T)
+        if T_ref_value == T:
+            Q_ref = Q_T
+        else:
+            Q_ref = tips.TIPS_2025(m, iso, T_ref_value)
+        partition_ratios_lut[idx] = Q_ref / Q_T if Q_T > 0.0 else 1.0
+
+        iso_entry = ISO.get((m, iso))
+        if iso_entry is None:
+            molar_mass = 44.0
+        else:
+            molar_mass = iso_entry[2]
+        m = molar_mass / Na
+        doppler_factors_lut[idx] = math.sqrt(2.0 * k_B * T * ln2 / (m * c * c))
+
+    return pair_index, partition_ratios_lut, doppler_factors_lut
 
 
 def get_indexes(table_header):

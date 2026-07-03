@@ -40,6 +40,8 @@ NUMBA_CACHE = True
 FLOAT64_1D = float64[:]
 FLOAT64_2D = float64[:,::1]
 INT32_1D = int32[:]
+INT32_2D = int32[:, :]
+UINT32_1D = uint32[:]
 GRID_LIST = ListType(FLOAT64_2D)
 GRID_LIST_LIST = ListType(GRID_LIST)
 PROFILE_FUNC = FunctionType(float64(float64, float64, float64, FLOAT64_1D))
@@ -51,8 +53,11 @@ CALC_PARAMS_FUNC = FunctionType(
         float64,
         FLOAT64_1D,
         INT32_1D,
-        float64,
-        float64,
+        uint32,
+        uint32,
+        INT32_2D,
+        FLOAT64_1D,
+        FLOAT64_1D,
         float64,
     )
 )
@@ -387,10 +392,10 @@ def reduce_thread_grids(target_grids, thread_grids):
         for t in range(nthreads):
             target += thread_grids[t][igrid]
 
-@njit(   uint32            (PROFILE_FUNC,      CALC_PARAMS_FUNC,   FLOAT64_1D,          FLOAT64_1D,   FLOAT64_2D,          INT32_1D,         FLOAT64_1D,         FLOAT64_1D,         float64,    float64,    float64,    float64, FLOAT64_1D,   GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
+@njit(   uint32            (PROFILE_FUNC,      CALC_PARAMS_FUNC,   FLOAT64_1D,          FLOAT64_1D,   FLOAT64_2D,          INT32_1D,         UINT32_1D,          UINT32_1D,          INT32_2D,           FLOAT64_1D,         FLOAT64_1D,         float64,    float64,    float64,    float64, FLOAT64_1D,   GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
          cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH, parallel=True
 )
-def calc_profiles_multigrid(profile_func,      calc_params,       profile_centers, profile_intensities,   db_paramss,       par_indexes,     partition_ratios,   doppler_factors,    temperature,   pressure,   P_self,     nu_start,   nu_steps,       grids,      radia, DEBUG=True, OUTPUT=True):
+def calc_profiles_multigrid(profile_func,      calc_params,       profile_centers, profile_intensities,   db_paramss,       par_indexes,     molec_ids,          local_iso_ids,      pair_index,         partition_ratios_lut, doppler_factors_lut, temperature,   pressure,   P_self,     nu_start,   nu_steps,       grids,      radia, DEBUG=True, OUTPUT=True):
     """ calculate multiple profiles with per-line parameter evaluation inside the loop """
     nlines = len(profile_centers)
     nthreads = numba.get_num_threads()
@@ -412,8 +417,11 @@ def calc_profiles_multigrid(profile_func,      calc_params,       profile_center
                 profile_intensities[i],
                 db_paramss[i, :],
                 par_indexes,
-                partition_ratios[i],
-                doppler_factors[i],
+                molec_ids[i],
+                local_iso_ids[i],
+                pair_index,
+                partition_ratios_lut,
+                doppler_factors_lut,
                 P_self,
             )
             if profile_intensity <= 0.0:

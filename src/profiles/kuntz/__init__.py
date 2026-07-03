@@ -1,8 +1,9 @@
 """Kuntz Voigt profile implementation."""
 
 from .voigt import (
-    build_doppler_factors,
-    build_partition_ratios,
+    MAX_LOCAL_ISO_ID,
+    MAX_MOLEC_ID,
+    build_line_param_lookup,
     calc_params,
     calc_profile_array,
     calc_profile_scalar,
@@ -10,8 +11,9 @@ from .voigt import (
 )
 
 __all__ = [
-    "build_doppler_factors",
-    "build_partition_ratios",
+    "MAX_LOCAL_ISO_ID",
+    "MAX_MOLEC_ID",
+    "build_line_param_lookup",
     "calc_params",
     "calc_profile_array",
     "calc_profile_scalar",
