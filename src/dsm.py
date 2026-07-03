@@ -10,6 +10,8 @@ from scipy.special import wofz
 
 from .utils import tips
 
+from .reader import HITRANReader
+
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -43,28 +45,10 @@ class Constants:
 
 
 # ==============================================================================
-# MOLECULE DATA (HITRAN molecules 1-12) DEPRECATED
+# SPECTRAL LINE DATA STRUCTURE - DEPRECATED!!!
 # ==============================================================================
 
-# REMOVE MOLECULE_NAMES, DEPRECATED; USE ISO FROM ISO.PY INSTEAD
-MOLECULE_NAMES = {   
-    1: "H2O", 2: "CO2", 3: "O3",  4: "N2O",  5: "CO",
-    6: "CH4", 7: "O2",  8: "NO",  9: "SO2",  10: "NO2",
-    11: "NH3", 12: "HNO3"
-}
-
-# REMOVE MOLECULAR_MASSES, DEPRECATED; USE ISO FROM ISO.PY INSTEAD
-MOLECULAR_MASSES = {
-    1: 18.010565, 2: 43.989830, 3: 47.984745, 4: 44.001062,
-    5: 27.994915, 6: 16.031300, 7: 31.989830, 8: 29.997989,
-    9: 63.961901, 10: 45.992904, 11: 17.026549, 12: 62.995644
-}
-
-
-# ==============================================================================
-# SPECTRAL LINE DATA STRUCTURE
-# ==============================================================================
-
+# DELETE!!!
 @dataclass
 class SpectralLine:
     """HITRAN spectral line parameters"""
@@ -80,69 +64,6 @@ class SpectralLine:
     delta_air:    float
     g_upper:      int
     g_lower:      int
-
-
-# ==============================================================================
-# HITRAN LINE LIST READER
-# ==============================================================================
-
-class HITRANReader:
-    """Reader for fixed-width HITRAN .par line lists."""
-
-    @staticmethod
-    def _parse_line(line: str) -> Optional[SpectralLine]:
-        if len(line) < 67:
-            return None
-        try:
-            mol_id = int(line[0:2].strip())
-                
-            iso_id = int(line[2:3].strip())
-            if iso_id==0: iso_id = 10
-                
-            nu = float(line[3:15].strip())
-            S = float(line[15:25].strip())
-            A = float(line[25:35].strip())
-            gamma_air = float(line[35:40].strip())
-            gamma_self = float(line[40:45].strip())
-            E_low = float(line[45:55].strip())
-            n_air = float(line[55:59].strip())
-            delta_air = float(line[59:67].strip())
-        except ValueError:
-            return None
-
-        return SpectralLine(
-            mol_id=mol_id,
-            iso_id=iso_id,
-            nu=nu,
-            S=S,
-            A=A,
-            gamma_air=gamma_air,
-            gamma_self=gamma_self,
-            E_low=E_low,
-            n_air=n_air,
-            delta_air=delta_air,
-            g_upper=0,
-            g_lower=0,
-        )
-
-    @staticmethod
-    def read_par_file(file_path: str,
-                      wavenumber_min: float,
-                      wavenumber_max: float,
-                      intensity_threshold: float = 0.0) -> List[SpectralLine]:
-        lines: List[SpectralLine] = []
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            for raw in f:
-                line = HITRANReader._parse_line(raw)
-                if line is None:
-                    continue
-                if line.nu < wavenumber_min or line.nu > wavenumber_max:
-                    continue
-                if line.S < intensity_threshold:
-                    continue
-                lines.append(line)
-        return lines
-
 
 # ==============================================================================
 # TIPS DATABASE

@@ -10,9 +10,9 @@ import numpy as np
 
 from .dsm import DSM, HITRANReader, MOLECULAR_MASSES, SpectralLine
 
-from .multigrid_parallel2_cpu import (
+#from .multigrid_parallel2_cpu import (
 #from .multigrid_parallel_cpu import (
-#from .multigrid import (
+from .multigrid import (
     calc_profiles_multigrid,
     clear_grids,
     collapse_grid,
@@ -21,7 +21,7 @@ from .multigrid_parallel2_cpu import (
     interpolation_chain,
 )
 
-from .profiles.kuntz.voigt import calc_profile_scalar
+from .profiles.kuntz.voigt import calc_profile_scalar, calc_params
 
 DEFAULT_MOLE_FRACTION = 400e-6
 DEFAULT_LINE_CUTOFF_CM = 25.0
@@ -83,81 +83,6 @@ def _build_multigrid_radia(
     return radia
 
 
-def _voigt_line_parameters(
-    dsm: DSM,
-    lines: List[SpectralLine],
-    T: float,
-    P: float,
-    self_broadening_fraction: float = 0.0,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per-line center, intensity S(T), and Voigt params [GammaD, GammaL, Delta]."""
-    if not lines:
-        return (
-            np.array([], dtype=np.float64),
-            np.array([], dtype=np.float64),
-            np.zeros((0, 3), dtype=np.float64),
-        )
-
-    const = dsm.const
-    tips = dsm.tips
-    P_self = P * self_broadening_fraction
-    mol_id = lines[0].mol_id
-
-    nu_arr = np.array([line.nu for line in lines])
-    S_arr = np.array([line.S for line in lines])
-    E_low_arr = np.array([line.E_low for line in lines])
-    gamma_air_arr = np.array([line.gamma_air for line in lines])
-    gamma_self_arr = np.array([line.gamma_self for line in lines])
-    n_air_arr = np.array([line.n_air for line in lines])
-    delta_air_arr = np.array([line.delta_air for line in lines])
-
-    tips._calculate_tips_cache(T, lines)
-    Q_T = np.array(
-        [tips.tips_table[(line.mol_id, line.iso_id, T)] for line in lines]
-    )
-    T_ref = const.T_ref
-    if T_ref == T:
-        Q_ref = Q_T
-    else:
-        tips._calculate_tips_cache(T_ref, lines)
-        Q_ref = np.array(
-            [tips.tips_table[(line.mol_id, line.iso_id, T_ref)] for line in lines]
-        )
-    partition_ratio = Q_ref / Q_T
-
-    nu_shifted = nu_arr + delta_air_arr * P
-    boltz_ratio = (
-        np.exp(-const.c2 * E_low_arr / T) / np.exp(-const.c2 * E_low_arr / T_ref)
-    )
-    c2_nu_T = const.c2 * nu_shifted / T
-    c2_nu_r = const.c2 * nu_shifted / T_ref
-    stim_T = np.where(c2_nu_T > 50.0, 1.0, 1.0 - np.exp(-c2_nu_T))
-    stim_r = 1.0 - np.exp(-c2_nu_r)
-    emiss_ratio = np.where(stim_r > 0.0, stim_T / stim_r, 1.0)
-    S_T_arr = S_arr * partition_ratio * boltz_ratio * emiss_ratio
-
-    M = MOLECULAR_MASSES.get(mol_id, 44.0)
-    m = M / const.Na
-    doppler_factor = np.sqrt(
-        2.0 * const.k_B * T * np.log(2.0) / (m * const.c**2)
-    )
-    gamma_D_arr = nu_arr * doppler_factor
-
-    pressure_term = gamma_air_arr * (P - P_self) + gamma_self_arr * P_self
-    temp_factor = (const.T_ref / T) ** n_air_arr
-    gamma_L_arr = pressure_term * temp_factor
-    delta_arr = delta_air_arr * P
-
-    valid = (S_T_arr > 0.0) & (np.maximum(gamma_D_arr, gamma_L_arr) > 0.0)
-    centers = np.ascontiguousarray(nu_arr[valid], dtype=np.float64)
-    intensities = np.ascontiguousarray(S_T_arr[valid], dtype=np.float64)
-    paramss = np.ascontiguousarray(
-        np.column_stack([gamma_D_arr[valid], gamma_L_arr[valid], delta_arr[valid]]),
-        dtype=np.float64,
-    )
-    return centers, intensities, paramss
-
-
 def calculate_spectrum_dsm(
     nu_grid: np.ndarray,
     lines: List[SpectralLine],
@@ -203,7 +128,12 @@ def calculate_spectrum_dsm(
 def calculate_spectrum_multigrid(
     nu_min: float,
     nu_max: float,
-    lines: List[SpectralLine],
+    #lines: List[SpectralLine],
+    molec_ids: List[int],
+    local_iso_ids: List[int],
+    profile_centers: List[float],
+    profile_intensities: List[float],
+    db_paramss: NUMPY_2D_ARRAY,
     T: float,
     P: float,
     *,
@@ -226,12 +156,12 @@ def calculate_spectrum_multigrid(
 
     print("Calculated radia:", radia)
 
-    t = time.perf_counter()
-    centers, intensities, paramss = _voigt_line_parameters(
-        dsm, lines, T, P, self_broadening_fraction=self_fraction
-    )
-    elapsed_s = time.perf_counter() - t
-    print(f"Parameter calculation elapsed time: {elapsed_s:.3f} s")
+    #t = time.perf_counter()
+    #centers, intensities, paramss = _voigt_line_parameters(
+    #    dsm, lines, T, P, self_broadening_fraction=self_fraction
+    #)
+    #elapsed_s = time.perf_counter() - t
+    #print(f"Parameter calculation elapsed time: {elapsed_s:.3f} s")
 
     if len(centers) == 0:
         nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
@@ -240,12 +170,20 @@ def calculate_spectrum_multigrid(
         print(f"Calculation elapsed time: {elapsed_s:.3f} s")
         return nu_grid, np.zeros_like(sigma)
 
+    par_indices = get_indexes(HITRANReader.header)
+
     clear_grids(grids)
     profile_call_count = calc_profiles_multigrid(
         calc_profile_scalar,
-        centers,
-        intensities,
-        paramss,
+        calc_params,
+        molec_ids,
+        local_iso_ids,
+        profile_centers,
+        profile_intensities,
+        db_paramss,
+        par_indices,
+        T,
+        P,
         nu_start,
         nu_steps,
         grids,
@@ -300,13 +238,26 @@ def run_calculation(
 
     step = DEFAULT_NU_STEP if nu_step is None else nu_step
 
-    lines = HITRANReader.read_par_file(
+    #lines = HITRANReader.read_par_file(
+    #    str(par_path),
+    #    wavenumber_min=nu_min,
+    #    wavenumber_max=nu_max,
+    #    intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
+    #)
+    #if not lines:
+    #    raise RuntimeError(
+    #        f"No spectral lines loaded from {par_path} "
+    #        f"range {nu_min}-{nu_max} cm-1)."
+    #    )
+        
+    molec_ids, local_iso_ids, profile_centers, profile_intensities, db_paramss = \
+    HITRANReader.read_par_file(
         str(par_path),
         wavenumber_min=nu_min,
         wavenumber_max=nu_max,
         intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
     )
-    if not lines:
+    if not molec_ids:
         raise RuntimeError(
             f"No spectral lines loaded from {par_path} "
             f"range {nu_min}-{nu_max} cm-1)."
@@ -350,7 +301,12 @@ def run_calculation(
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,
             nu_max,
-            lines,
+            #lines,
+            molec_ids,
+            local_iso_ids,
+            profile_centers,
+            profile_intensities,
+            db_paramss,
             temperature,
             pressure,
             abscoef=abscoef,
