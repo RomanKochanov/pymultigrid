@@ -354,7 +354,7 @@ def calc_profiles_multigrid(profile_func,      calc_params,       molec_ids,  lo
         #profile_params = profile_paramss[i]
         #if OUTPUT: print('calculating line', i+1, '/', nlines, profile_center, profile_intensity, profile_params)
         if OUTPUT: print('calculating line', i+1, '/', db_paramss[i,:])
-        profile_center, profile_intensity, profile_params = calc_params(temperature,pressure,molec_ids[i,:],local_iso_ids[i,:],db_paramss[i,:],par_indexes)
+        profile_center, profile_intensity, profile_params = calc_params(temperature,pressure,molec_ids[i],local_iso_ids[i],db_paramss[i,:],par_indexes)
         count += calc_profile_multigrid(profile_func,profile_center,profile_intensity,profile_params,nu_start,nu_steps,grids,radia,DEBUG)
     return count
 
