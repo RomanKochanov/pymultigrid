@@ -3,7 +3,12 @@
 import math
 
 import numpy as np
-from numba import float64, njit
+from numba import float64, int32, njit
+from numba.types import Tuple
+
+from ..constants import T_ref, c, c2, k_B, Na
+from ...utils import tips
+from ...utils.iso import ISO
 
 NUMBA_FASTMATH = True
 NUMBA_CACHE = True
@@ -202,118 +207,131 @@ def calc_profile_array(wavenumbers, center, intensity, params):
         )
     return profile
 
-@njit(float64[:](float64[:],int32[:]), cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH)
-def calc_params(temperature, pressure, molec_id, local_iso_id, db_params, par_indexes):
+@njit(
+    Tuple((float64, float64, float64[:]))(
+        float64,
+        float64,
+        float64,
+        float64,
+        float64[:],
+        int32[:],
+        float64,
+        float64,
+        float64,
+    ),
+    cache=NUMBA_CACHE,
+    fastmath=NUMBA_FASTMATH,
+)
+def calc_params(
+    temperature,
+    pressure,
+    nu,
+    S,
+    db_params,
+    par_indexes,
+    partition_ratio,
+    doppler_factor,
+    P_self,
+):
     """
-    Calculate profile parameters from the database parameters
-    
-    should return: center (not shifted), intensity, params
-    
-    meaning of indexes in par_indexes variable:
-    
-    Parameter indexes are according to the local_indexes list of the get_header function:
-    
-    local_header = [
-        'gamma_air', 
-        'elower', 
-        'gamma_self', 
-        'n_air', 
-        'delta_air'
-    ]
+    Calculate Voigt profile parameters for a single spectral line.
 
-    !!! TODO: merge calc_params with get_indexes in a single object: having them separately is 
-        prone to the erros when the local_header changes in one of these functions.
-        
+    Returns center (unshifted), intensity S(T), and params [GammaD, GammaL, Delta].
+
+    Partition sums and Doppler prefactors must be supplied from precomputed
+    per-line arrays (see build_partition_ratios / build_doppler_factors).
     """
-    
-    raise NotImplementedError ##########################################
+    gamma_air = db_params[par_indexes[0]]
+    gamma_self = db_params[par_indexes[1]]
+    elower = db_params[par_indexes[2]]
+    n_air = db_params[par_indexes[3]]
+    delta_air = db_params[par_indexes[4]]
 
-#def _voigt_line_parameters(  ### FORMER FUNCTION FOR CALCULATING PARAMETER; THIS IMPLEMENTATION SHOULD BE SCALAR!!!
-    dsm: DSM,
-    lines: List[SpectralLine],
-    T: float,
-    P: float,
-    self_broadening_fraction: float = 0.0,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per-line center, intensity S(T), and Voigt params [GammaD, GammaL, Delta]."""
-    if not lines:
-        return (
-            np.array([], dtype=np.float64),
-            np.array([], dtype=np.float64),
-            np.zeros((0, 3), dtype=np.float64),
-        )
+    delta = delta_air * pressure
+    nu_shifted = nu + delta
 
-    const = dsm.const
-    tips = dsm.tips
-    P_self = P * self_broadening_fraction
-    mol_id = lines[0].mol_id
+    exp_el_T = math.exp(-c2 * elower / temperature)
+    exp_el_ref = math.exp(-c2 * elower / T_ref)
+    boltz_ratio = exp_el_T / exp_el_ref
 
-    nu_arr = np.array([line.nu for line in lines])
-    S_arr = np.array([line.S for line in lines])
-    E_low_arr = np.array([line.E_low for line in lines])
-    gamma_air_arr = np.array([line.gamma_air for line in lines])
-    gamma_self_arr = np.array([line.gamma_self for line in lines])
-    n_air_arr = np.array([line.n_air for line in lines])
-    delta_air_arr = np.array([line.delta_air for line in lines])
-
-    tips._calculate_tips_cache(T, lines)
-    Q_T = np.array(
-        [tips.tips_table[(line.mol_id, line.iso_id, T)] for line in lines]
-    )
-    T_ref = const.T_ref
-    if T_ref == T:
-        Q_ref = Q_T
+    c2_nu_T = c2 * nu_shifted / temperature
+    c2_nu_r = c2 * nu_shifted / T_ref
+    if c2_nu_T > 50.0:
+        stim_T = 1.0
     else:
-        tips._calculate_tips_cache(T_ref, lines)
-        Q_ref = np.array(
-            [tips.tips_table[(line.mol_id, line.iso_id, T_ref)] for line in lines]
-        )
-    partition_ratio = Q_ref / Q_T
+        stim_T = 1.0 - math.exp(-c2_nu_T)
+    stim_r = 1.0 - math.exp(-c2_nu_r)
+    if stim_r > 0.0:
+        emiss_ratio = stim_T / stim_r
+    else:
+        emiss_ratio = 1.0
 
-    nu_shifted = nu_arr + delta_air_arr * P
-    boltz_ratio = (
-        np.exp(-const.c2 * E_low_arr / T) / np.exp(-const.c2 * E_low_arr / T_ref)
-    )
-    c2_nu_T = const.c2 * nu_shifted / T
-    c2_nu_r = const.c2 * nu_shifted / T_ref
-    stim_T = np.where(c2_nu_T > 50.0, 1.0, 1.0 - np.exp(-c2_nu_T))
-    stim_r = 1.0 - np.exp(-c2_nu_r)
-    emiss_ratio = np.where(stim_r > 0.0, stim_T / stim_r, 1.0)
-    S_T_arr = S_arr * partition_ratio * boltz_ratio * emiss_ratio
+    intensity = S * partition_ratio * boltz_ratio * emiss_ratio
 
-    M = MOLECULAR_MASSES.get(mol_id, 44.0)
-    m = M / const.Na
-    doppler_factor = np.sqrt(
-        2.0 * const.k_B * T * np.log(2.0) / (m * const.c**2)
-    )
-    gamma_D_arr = nu_arr * doppler_factor
+    gamma_D = nu * doppler_factor
+    pressure_term = gamma_air * (pressure - P_self) + gamma_self * P_self
+    temp_factor = (T_ref / temperature) ** n_air
+    gamma_L = pressure_term * temp_factor
 
-    pressure_term = gamma_air_arr * (P - P_self) + gamma_self_arr * P_self
-    temp_factor = (const.T_ref / T) ** n_air_arr
-    gamma_L_arr = pressure_term * temp_factor
-    delta_arr = delta_air_arr * P
+    profile_params = np.empty(3, dtype=np.float64)
+    profile_params[0] = gamma_D
+    profile_params[1] = gamma_L
+    profile_params[2] = delta
+    return nu, intensity, profile_params
 
-    valid = (S_T_arr > 0.0) & (np.maximum(gamma_D_arr, gamma_L_arr) > 0.0)
-    centers = np.ascontiguousarray(nu_arr[valid], dtype=np.float64)
-    intensities = np.ascontiguousarray(S_T_arr[valid], dtype=np.float64)
-    paramss = np.ascontiguousarray(
-        np.column_stack([gamma_D_arr[valid], gamma_L_arr[valid], delta_arr[valid]]),
-        dtype=np.float64,
-    )
-    return centers, intensities, paramss 
-    
-def get_indexes(table_header): # without Numba!!!
-    """ get parameter indexes """
+
+def build_partition_ratios(molec_ids, local_iso_ids, T, T_ref_value=T_ref):
+    """
+    Precompute Q_ref / Q_T for each line, calling TIPS only once per (M, I) pair.
+    """
+    nlines = len(molec_ids)
+    partition_ratios = np.empty(nlines, dtype=np.float64)
+    cache = {}
+    for i in range(nlines):
+        key = (int(molec_ids[i]), int(local_iso_ids[i]))
+        if key not in cache:
+            Q_T = tips.TIPS_2025(key[0], key[1], T)
+            if T_ref_value == T:
+                Q_ref = Q_T
+            else:
+                Q_ref = tips.TIPS_2025(key[0], key[1], T_ref_value)
+            cache[key] = Q_ref / Q_T if Q_T > 0.0 else 1.0
+        partition_ratios[i] = cache[key]
+    return partition_ratios
+
+
+def build_doppler_factors(molec_ids, local_iso_ids, T):
+    """
+    Precompute sqrt(2 k_B T ln2 / (m c^2)) for each line, once per (M, I) pair.
+    """
+    nlines = len(molec_ids)
+    doppler_factors = np.empty(nlines, dtype=np.float64)
+    cache = {}
+    ln2 = math.log(2.0)
+    for i in range(nlines):
+        key = (int(molec_ids[i]), int(local_iso_ids[i]))
+        if key not in cache:
+            iso_entry = ISO.get(key)
+            if iso_entry is None:
+                molar_mass = 44.0
+            else:
+                molar_mass = iso_entry[2]
+            m = molar_mass / Na
+            cache[key] = math.sqrt(2.0 * k_B * T * ln2 / (m * c * c))
+        doppler_factors[i] = cache[key]
+    return doppler_factors
+
+
+def get_indexes(table_header):
+    """Map db_params column names to fixed lookup indices for calc_params."""
+    lookup = {parname: i for i, parname in enumerate(table_header)}
     local_header = [
-        'gamma_air', 
-        'elower', 
-        'gamma_self', 
-        'n_air', 
-        'delta_air',
+        "gamma_air",
+        "gamma_self",
+        "elower",
+        "n_air",
+        "delta_air",
     ]
-    lookup = {}
-    for i,parname in enumerate(table_header):
-        lookup[parname] = i
-    indexes = [lookup(parname) for parname in table_header]
-    return np.array(indexes)
+    indexes = [lookup[parname] for parname in local_header]
+    return np.asarray(indexes, dtype=np.int32)
         

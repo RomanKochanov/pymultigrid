@@ -27,16 +27,28 @@ Key Features:
 
 import numpy as np
 
-from numba import boolean, float64, njit, uint32, void
+from numba import boolean, float64, int32, njit, uint32, void
 from numba.types import FunctionType, ListType, Tuple
 from numba.typed import List
 
 FLOAT64_1D = float64[:]
 FLOAT64_2D = float64[:,::1]
-INT32_1D = uint32[:]
+INT32_1D = int32[:]
 GRID_LIST = ListType(FLOAT64_2D)
 PROFILE_FUNC = FunctionType(float64(float64, float64, float64, FLOAT64_1D))
-CALC_PARAMS_FUNC = ???
+CALC_PARAMS_FUNC = FunctionType(
+    Tuple((float64, float64, float64[:]))(
+        float64,
+        float64,
+        float64,
+        float64,
+        FLOAT64_1D,
+        INT32_1D,
+        float64,
+        float64,
+        float64,
+    )
+)
 
 ###################################
 # MULTIGRID CALCULATION FUNCTIONS #
@@ -341,21 +353,42 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 #         cache=True
 #)
 #def calc_profiles_multigrid(profile_func, profile_centers, profile_intensities, profile_paramss, nu_start, nu_steps,                    grids,      radia, DEBUG=True, OUTPUT=True):
-@njit(   uint32            (PROFILE_FUNC,      CALC_PARAMS_FUNC,   INT32_1D,       INT32_1D,         FLOAT64_1D,          FLOAT64_1D,   FLOAT64_2D,          INT32_1D,         float64,    float64,    float64, FLOAT64_1D,   GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
+@njit(   uint32            (PROFILE_FUNC,      CALC_PARAMS_FUNC,   FLOAT64_1D,          FLOAT64_1D,   FLOAT64_2D,          INT32_1D,         FLOAT64_1D,         FLOAT64_1D,         float64,    float64,    float64,    float64, FLOAT64_1D,   GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
          cache=True
 )
-def calc_profiles_multigrid(profile_func,      calc_params,       molec_ids,  local_iso_ids,    profile_centers, profile_intensities,   db_paramss,       par_indexes,     temperature,   pressure,   nu_start,   nu_steps,       grids,      radia, DEBUG=True, OUTPUT=True):
-    """ calculate multiple profiles, where profile_centers, profile_intensities, and profile_paramss are arrays storing line parameters """
+def calc_profiles_multigrid(profile_func,      calc_params,       profile_centers, profile_intensities,   db_paramss,       par_indexes,     partition_ratios,   doppler_factors,    temperature,   pressure,   P_self,     nu_start,   nu_steps,       grids,      radia, DEBUG=True, OUTPUT=True):
+    """ calculate multiple profiles with per-line parameter evaluation inside the loop """
     nlines = len(profile_centers)
     count = 0
     for i in range(nlines):
-        #profile_center = profile_centers[i]
-        #profile_intensity = profile_intensities[i]
-        #profile_params = profile_paramss[i]
-        #if OUTPUT: print('calculating line', i+1, '/', nlines, profile_center, profile_intensity, profile_params)
-        if OUTPUT: print('calculating line', i+1, '/', db_paramss[i,:])
-        profile_center, profile_intensity, profile_params = calc_params(temperature,pressure,molec_ids[i],local_iso_ids[i],db_paramss[i,:],par_indexes)
-        count += calc_profile_multigrid(profile_func,profile_center,profile_intensity,profile_params,nu_start,nu_steps,grids,radia,DEBUG)
+        if OUTPUT:
+            print('calculating line', i + 1, '/', nlines, profile_centers[i], profile_intensities[i])
+        profile_center, profile_intensity, profile_params = calc_params(
+            temperature,
+            pressure,
+            profile_centers[i],
+            profile_intensities[i],
+            db_paramss[i, :],
+            par_indexes,
+            partition_ratios[i],
+            doppler_factors[i],
+            P_self,
+        )
+        if profile_intensity <= 0.0:
+            continue
+        if profile_params[0] <= 0.0 and profile_params[1] <= 0.0:
+            continue
+        count += calc_profile_multigrid(
+            profile_func,
+            profile_center,
+            profile_intensity,
+            profile_params,
+            nu_start,
+            nu_steps,
+            grids,
+            radia,
+            DEBUG,
+        )
     return count
 
 @njit(   void              (FLOAT64_2D, FLOAT64_2D, boolean    ),

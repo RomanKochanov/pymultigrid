@@ -8,7 +8,8 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from .dsm import DSM, HITRANReader, MOLECULAR_MASSES, SpectralLine
+from .dsm import DSM, SpectralLine
+from .reader import HITRANReader
 
 #from .multigrid_parallel2_cpu import (
 #from .multigrid_parallel_cpu import (
@@ -21,7 +22,13 @@ from .multigrid import (
     interpolation_chain,
 )
 
-from .profiles.kuntz.voigt import calc_profile_scalar, calc_params
+from .profiles.kuntz import (
+    build_doppler_factors,
+    build_partition_ratios,
+    calc_profile_scalar,
+    calc_params,
+    get_indexes,
+)
 
 DEFAULT_MOLE_FRACTION = 400e-6
 DEFAULT_LINE_CUTOFF_CM = 25.0
@@ -133,7 +140,7 @@ def calculate_spectrum_multigrid(
     local_iso_ids: List[int],
     profile_centers: List[float],
     profile_intensities: List[float],
-    db_paramss: NUMPY_2D_ARRAY,
+    db_paramss: np.ndarray,
     T: float,
     P: float,
     *,
@@ -156,14 +163,7 @@ def calculate_spectrum_multigrid(
 
     print("Calculated radia:", radia)
 
-    #t = time.perf_counter()
-    #centers, intensities, paramss = _voigt_line_parameters(
-    #    dsm, lines, T, P, self_broadening_fraction=self_fraction
-    #)
-    #elapsed_s = time.perf_counter() - t
-    #print(f"Parameter calculation elapsed time: {elapsed_s:.3f} s")
-
-    if len(centers) == 0:
+    if len(profile_centers) == 0:
         nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
         elapsed_s = time.perf_counter() - t0
         print("Number of calls to profile func: 0")
@@ -171,19 +171,23 @@ def calculate_spectrum_multigrid(
         return nu_grid, np.zeros_like(sigma)
 
     par_indices = get_indexes(HITRANReader.header)
+    partition_ratios = build_partition_ratios(molec_ids, local_iso_ids, T)
+    doppler_factors = build_doppler_factors(molec_ids, local_iso_ids, T)
+    P_self = P * self_fraction
 
     clear_grids(grids)
     profile_call_count = calc_profiles_multigrid(
         calc_profile_scalar,
         calc_params,
-        molec_ids,
-        local_iso_ids,
         profile_centers,
         profile_intensities,
         db_paramss,
         par_indices,
+        partition_ratios,
+        doppler_factors,
         T,
         P,
+        P_self,
         nu_start,
         nu_steps,
         grids,
@@ -257,7 +261,7 @@ def run_calculation(
         wavenumber_max=nu_max,
         intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
     )
-    if not molec_ids:
+    if len(molec_ids) == 0:
         raise RuntimeError(
             f"No spectral lines loaded from {par_path} "
             f"range {nu_min}-{nu_max} cm-1)."
@@ -271,7 +275,7 @@ def run_calculation(
         )
         print(
             f"Computing {quantity} ({method}): "
-            f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, "
+            f"{len(molec_ids)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, "
             f"resolution_coarse={resolution_coarse} cm-1, "
             f"resolution_target={resolution_target} cm-1, "
             f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
@@ -281,22 +285,17 @@ def run_calculation(
     else:
         print(
             f"Computing {quantity} ({method}): "
-            f"{len(lines)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, step {step} cm-1, "
+            f"{len(molec_ids)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, step {step} cm-1, "
             f"minimal_cutoff={minimal_cutoff} cm-1, "
             f"T={temperature} K, P={pressure} atm, self fraction={self_fraction}"
         )
 
     if method == "dsm":
-        nu_grid = build_nu_grid(nu_min, nu_max, step)
-        values = calculate_spectrum_dsm(
-            nu_grid,
-            lines,
-            temperature,
-            pressure,
-            abscoef=abscoef,
-            self_fraction=self_fraction,
-            line_cutoff_cm=minimal_cutoff,
+        raise NotImplementedError(
+            "DSM calculation with flat line arrays is not yet wired; use method='multigrid'."
         )
+        # nu_grid = build_nu_grid(nu_min, nu_max, step)
+        # values = calculate_spectrum_dsm(...)
     elif method == "multigrid":
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,

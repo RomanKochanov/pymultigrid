@@ -1,5 +1,7 @@
 """ Physical constants """
 
+import numpy as np
+
 # Fundamental constants.
 c        = 2.99792458e10    # speed of light [cm/s]
 h        = 6.62606957e-27   # Planck constant [erg·s]

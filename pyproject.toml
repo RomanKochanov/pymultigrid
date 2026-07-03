@@ -43,8 +43,5 @@ packages = [
 
 [tool.setuptools.package-dir]
 pymultigrid = "src"
-"pymultigrid.utils" = "src/utils"
-"pymultigrid.profiles" = "src/profiles"
-"pymultigrid.profiles.kuntz" = "src/profiles/kuntz"
 demo = "demo"
 
