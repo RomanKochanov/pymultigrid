@@ -219,6 +219,7 @@ def calculate_spectrum_multigrid(
     P_self = P * self_fraction
 
     clear_grids(grids)
+    t_grid0 = time.perf_counter()
     profile_call_count = calc_profiles_multigrid(
         calc_profile_scalar,
         calc_params,
@@ -241,12 +242,16 @@ def calculate_spectrum_multigrid(
         DEBUG=False,
         OUTPUT=False,
     )
-    print(f"Number of calls to profile func: {profile_call_count}")
+    grid_elapsed_s = time.perf_counter() - t_grid0
 
+    t_interp0 = time.perf_counter()
     interpolation_chain(grids, DEBUG=False)
+    interp_elapsed_s = time.perf_counter() - t_interp0
 
+    t_final0 = time.perf_counter()
     if nu_out_step is None:
         nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
+        final_stage_label = "Output grid collapse"
     else:
         nu_grid = build_output_nu_grid(nu_min, nu_max, nu_out_step)
         sigma = final_interpolation_values(
@@ -255,19 +260,25 @@ def calculate_spectrum_multigrid(
             nu_grid,
             grids[0],
         )
+        final_stage_label = "Final interpolation"
         print(
             f"Output grid: {len(nu_grid)} points, "
             f"step={nu_out_step} cm-1, "
             f"{nu_grid[0]:.8f}-{nu_grid[-1]:.8f} cm-1"
         )
+    final_elapsed_s = time.perf_counter() - t_final0
 
     if abscoef:
         const = dsm.const
         n_total = (P * const.atm_to_pa) / (const.k_B_SI * T) / 1e6
         sigma = sigma * n_total * mole_fraction
 
-    elapsed_s = time.perf_counter() - t0
-    print(f"Total calculation elapsed time: {elapsed_s:.3f} s")
+    total_elapsed_s = time.perf_counter() - t0
+    print(f"Number of calls to profile func: {profile_call_count}")
+    print(f"Grid calculation elapsed time: {grid_elapsed_s:.3f} s")
+    print(f"Interpolation chain elapsed time: {interp_elapsed_s:.3f} s")
+    print(f"{final_stage_label} elapsed time: {final_elapsed_s:.3f} s")
+    print(f"Total calculation elapsed time: {total_elapsed_s:.3f} s")
     
     #calc_profiles_multigrid.parallel_diagnostics(level=4)
 
