@@ -7,8 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .calc import run_calculation, run_calculation_hapi
-
 
 def _demo_names() -> list[str]:
     import demo
@@ -57,7 +55,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "-i",
         "--input",
         required=True,
-        help="Input HITRAN .par line list file.",
+        help="Input line list file (HITRAN .par or HDF5 .h5/.hdf5).",
     )
     calc_parser.add_argument(
         "-t",
@@ -138,6 +136,36 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Line wing cutoff in cm-1 (default: 25).",
     )
 
+    convert_parser = subparsers.add_parser(
+        "convert",
+        help="Convert a HITRAN line list to a fast-read binary format.",
+    )
+    convert_parser.add_argument(
+        "-i",
+        "--input",
+        required=True,
+        help="Input HITRAN .par line list file.",
+    )
+    convert_parser.add_argument(
+        "-o",
+        "--output",
+        required=True,
+        help="Output file path.",
+    )
+    convert_parser.add_argument(
+        "--output-format",
+        choices=("hdf5",),
+        required=True,
+        help="Target output format (currently: hdf5).",
+    )
+    convert_parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        dest="batch_size",
+        help="Lines per write batch during conversion (default: 100000).",
+    )
+
     return parser
 
 
@@ -163,7 +191,8 @@ def main() -> None:
         return
 
     if args.command == "calc":
-        
+        from .calc import run_calculation, run_calculation_hapi
+
         nu_range = tuple(args.range) if args.range is not None else None
         
         if args.method in ["dsm", "multigrid", "multigrid_parallel_1", "multigrid_parallel_2"]:
@@ -203,6 +232,17 @@ def main() -> None:
             
             raise Exception('unknown method:',args.method)
 
+        return
+
+    if args.command == "convert":
+        from .convert import DEFAULT_BATCH_SIZE, run_convert
+
+        run_convert(
+            input_path=args.input,
+            output_path=args.output,
+            output_format=args.output_format,
+            batch_size=args.batch_size or DEFAULT_BATCH_SIZE,
+        )
         return
 
     parser.print_help()

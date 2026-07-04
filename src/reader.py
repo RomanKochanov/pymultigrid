@@ -1,14 +1,33 @@
 # ==============================================================================
-# HITRAN LINE LIST READER
+# LINE LIST READERS
 # ==============================================================================
 
+from __future__ import annotations
+
+from pathlib import Path
 from typing import Optional, Tuple
 
+import h5py
 import numpy as np
+
+HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
+HDF5_GROUP = "lines"
+DEFAULT_READ_CHUNK = 1_000_000
 
 
 class Reader:
     pass
+
+
+def detect_line_list_format(file_path: str) -> str:
+    """Return ``'hdf5'`` or ``'hitran'`` from extension or file signature."""
+    path = Path(file_path)
+    if path.suffix.lower() in (".h5", ".hdf5"):
+        return "hdf5"
+    with open(path, "rb") as handle:
+        if handle.read(len(HDF5_MAGIC)) == HDF5_MAGIC:
+            return "hdf5"
+    return "hitran"
 
 
 class HITRANReader(Reader):
@@ -23,7 +42,15 @@ class HITRANReader(Reader):
     ]
 
     @staticmethod
-    def _parse_line(line: str) -> Tuple[Optional[int], Optional[int], Optional[float], Optional[float], Optional[np.ndarray]]:
+    def _parse_line(
+        line: str,
+    ) -> Tuple[
+        Optional[int],
+        Optional[int],
+        Optional[float],
+        Optional[float],
+        Optional[np.ndarray],
+    ]:
         if len(line) < 67:
             return None, None, None, None, None
         try:
@@ -82,3 +109,144 @@ class HITRANReader(Reader):
             np.asarray(profile_intensities, dtype=np.float64),
             np.asarray(db_paramss, dtype=np.float64),
         )
+
+    @staticmethod
+    def scan_par_file(file_path: str) -> Tuple[float, float]:
+        """Return (nu_min, nu_max) from a HITRAN .par file."""
+        nu_min = float("inf")
+        nu_max = float("-inf")
+
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as handle:
+            for raw in handle:
+                if len(raw) < 15:
+                    continue
+                try:
+                    nu = float(raw[3:15].strip())
+                except ValueError:
+                    continue
+                nu_min = min(nu_min, nu)
+                nu_max = max(nu_max, nu)
+
+        if nu_min == float("inf"):
+            raise ValueError(f"No spectral lines found in {file_path}")
+
+        return nu_min, nu_max
+
+
+class HDF5Reader(Reader):
+    """Reader for columnar HDF5 line lists produced by ``convert``."""
+
+    header = HITRANReader.header
+
+    @staticmethod
+    def scan_file(file_path: str) -> Tuple[float, float]:
+        with h5py.File(file_path, "r") as handle:
+            if "nu_min" in handle.attrs and "nu_max" in handle.attrs:
+                return float(handle.attrs["nu_min"]), float(handle.attrs["nu_max"])
+            nu = handle[f"{HDF5_GROUP}/nu"]
+            if nu.shape[0] == 0:
+                raise ValueError(f"No spectral lines found in {file_path}")
+            return float(nu[0]), float(nu[-1])
+
+    @staticmethod
+    def read_file(
+        file_path: str,
+        wavenumber_min: float,
+        wavenumber_max: float,
+        intensity_threshold: float = 0.0,
+        *,
+        read_chunk: int = DEFAULT_READ_CHUNK,
+    ):
+        """Read selected lines without loading the full file into RAM."""
+        with h5py.File(file_path, "r") as handle:
+            group = handle[HDF5_GROUP]
+            n_lines = group["molec_id"].shape[0]
+            if n_lines == 0:
+                return (
+                    np.array([], dtype=np.uint32),
+                    np.array([], dtype=np.uint32),
+                    np.array([], dtype=np.float64),
+                    np.array([], dtype=np.float64),
+                    np.empty((0, len(HITRANReader.header)), dtype=np.float64),
+                )
+
+            file_nu_min = handle.attrs.get("nu_min")
+            file_nu_max = handle.attrs.get("nu_max")
+            if (
+                intensity_threshold <= 0.0
+                and file_nu_min is not None
+                and file_nu_max is not None
+                and wavenumber_min <= float(file_nu_min)
+                and wavenumber_max >= float(file_nu_max)
+            ):
+                return (
+                    group["molec_id"][:],
+                    group["local_iso_id"][:],
+                    group["nu"][:],
+                    group["sw"][:],
+                    group["db_params"][:],
+                )
+
+            molec_chunks = []
+            iso_chunks = []
+            nu_chunks = []
+            sw_chunks = []
+            db_chunks = []
+
+            for start in range(0, n_lines, read_chunk):
+                end = min(start + read_chunk, n_lines)
+                nu = group["nu"][start:end]
+                mask = (nu >= wavenumber_min) & (nu <= wavenumber_max)
+                if intensity_threshold > 0.0:
+                    mask &= group["sw"][start:end] >= intensity_threshold
+                if not np.any(mask):
+                    continue
+                molec_chunks.append(group["molec_id"][start:end][mask])
+                iso_chunks.append(group["local_iso_id"][start:end][mask])
+                nu_chunks.append(nu[mask])
+                sw_chunks.append(group["sw"][start:end][mask])
+                db_chunks.append(group["db_params"][start:end][mask])
+
+        def _concat(chunks, dtype):
+            if not chunks:
+                return np.array([], dtype=dtype)
+            return np.concatenate(chunks)
+
+        return (
+            _concat(molec_chunks, np.uint32),
+            _concat(iso_chunks, np.uint32),
+            _concat(nu_chunks, np.float64),
+            _concat(sw_chunks, np.float64),
+            np.concatenate(db_chunks) if db_chunks else np.empty(
+                (0, len(HITRANReader.header)), dtype=np.float64
+            ),
+        )
+
+
+def scan_line_list(file_path: str) -> Tuple[float, float]:
+    """Return (nu_min, nu_max) for HITRAN or HDF5 line lists."""
+    if detect_line_list_format(file_path) == "hdf5":
+        return HDF5Reader.scan_file(file_path)
+    return HITRANReader.scan_par_file(file_path)
+
+
+def read_line_list(
+    file_path: str,
+    wavenumber_min: float,
+    wavenumber_max: float,
+    intensity_threshold: float = 0.0,
+):
+    """Load filtered line-list columns from HITRAN or HDF5 input."""
+    if detect_line_list_format(file_path) == "hdf5":
+        return HDF5Reader.read_file(
+            file_path,
+            wavenumber_min,
+            wavenumber_max,
+            intensity_threshold,
+        )
+    return HITRANReader.read_par_file(
+        file_path,
+        wavenumber_min,
+        wavenumber_max,
+        intensity_threshold,
+    )

@@ -9,26 +9,13 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from .dsm import DSM, SpectralLine
-from .reader import HITRANReader
+from .reader import HITRANReader, read_line_list, scan_line_list
 
-#from .multigrid_parallel2_cpu import (
-#from .multigrid_parallel_cpu import (
 from .multigrid import (
-    calc_profiles_multigrid as calc_profiles_multigrid_serial,
     clear_grids,
     collapse_grid,
     create_multigrid_3,
     derive_multigrid_layout,
-    final_interpolation_values as final_interpolation_values_serial,
-    interpolation_chain,
-)
-from .multigrid_parallel_cpu import (
-    calc_profiles_multigrid as calc_profiles_multigrid_parallel1,
-)
-from .multigrid_parallel2_cpu import (
-    calc_profiles_multigrid as calc_profiles_multigrid_parallel2,
-    final_interpolation_values as final_interpolation_values_parallel2,
-    interpolation_chain as interpolation_chain_parallel2,
 )
 
 from .profiles.kuntz.voigt import (
@@ -47,47 +34,40 @@ DEFAULT_MULTIGRID_RESOLUTION_TARGET = 0.25
 DEFAULT_MULTIGRID_T = 0.7
 DEFAULT_NU_STEP = 0.01
 
-MULTIGRID_METHODS = {
-    "multigrid": calc_profiles_multigrid_serial,
-    "multigrid_parallel_1": calc_profiles_multigrid_parallel1,
-    "multigrid_parallel_2": calc_profiles_multigrid_parallel2,
-}
+MULTIGRID_VARIANTS = frozenset({
+    "multigrid",
+    "multigrid_parallel_1",
+    "multigrid_parallel_2",
+})
 
-INTERPOLATION_METHODS = {
-    "multigrid": interpolation_chain,
-    "multigrid_parallel_1": interpolation_chain,
-    "multigrid_parallel_2": interpolation_chain_parallel2,
-}
 
-FINAL_INTERPOLATION_METHODS = {
-    "multigrid": final_interpolation_values_serial,
-    "multigrid_parallel_1": final_interpolation_values_serial,
-    "multigrid_parallel_2": final_interpolation_values_parallel2,
-}
+def _resolve_multigrid_backend(variant: str):
+    """Import and return the Numba backend for the requested multigrid variant."""
+    if variant == "multigrid":
+        from .multigrid import (
+            calc_profiles_multigrid,
+            final_interpolation_values,
+            interpolation_chain,
+        )
+    elif variant == "multigrid_parallel_1":
+        from .multigrid import final_interpolation_values, interpolation_chain
+        from .multigrid_parallel_cpu import calc_profiles_multigrid
+    elif variant == "multigrid_parallel_2":
+        from .multigrid_parallel2_cpu import (
+            calc_profiles_multigrid,
+            final_interpolation_values,
+            interpolation_chain,
+        )
+    else:
+        raise ValueError(
+            f"Unknown multigrid variant {variant!r}; "
+            f"expected one of {sorted(MULTIGRID_VARIANTS)}"
+        )
+    return calc_profiles_multigrid, interpolation_chain, final_interpolation_values
 
-def scan_par_file(file_path: str) -> Tuple[float, float, int]:
-    """Return (nu_min, nu_max, dominant molecule_id) from a HITRAN .par file."""
-    nu_min = float("inf")
-    nu_max = float("-inf")
-    mol_counts: dict[int, int] = {}
-
-    with open(file_path, "r", encoding="utf-8", errors="ignore") as handle:
-        for raw in handle:
-            if len(raw) < 15:
-                continue
-            try:
-                mol_id = int(raw[0:2].strip())
-                nu = float(raw[3:15].strip())
-            except ValueError:
-                continue
-            nu_min = min(nu_min, nu)
-            nu_max = max(nu_max, nu)
-            mol_counts[mol_id] = mol_counts.get(mol_id, 0) + 1
-
-    if not mol_counts:
-        raise ValueError(f"No spectral lines found in {file_path}")
-
-    return nu_min, nu_max
+def scan_par_file(file_path: str) -> Tuple[float, float]:
+    """Return (nu_min, nu_max) from a HITRAN or HDF5 line list."""
+    return scan_line_list(file_path)
 
 
 def build_nu_grid(nu_min: float, nu_max: float, nu_step: float) -> np.ndarray:
@@ -190,14 +170,13 @@ def calculate_spectrum_multigrid(
     mg_t: float = DEFAULT_MULTIGRID_T,
     nu_out_step: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    if variant not in MULTIGRID_METHODS:
-        raise ValueError(
-            f"Unknown multigrid variant {variant!r}; "
-            f"expected one of {sorted(MULTIGRID_METHODS)}"
-        )
-    calc_profiles_multigrid = MULTIGRID_METHODS[variant]
-    interpolation_chain = INTERPOLATION_METHODS[variant]
-    final_interpolation_values = FINAL_INTERPOLATION_METHODS[variant]
+    t_backend0 = time.perf_counter()
+    calc_profiles_multigrid, interpolation_chain, final_interpolation_values = (
+        _resolve_multigrid_backend(variant)
+    )
+    backend_elapsed_s = time.perf_counter() - t_backend0
+    print(f"Method import/JIT elapsed time: {backend_elapsed_s:.3f} s")
+
     dsm = DSM()
     t0 = time.perf_counter()
     nu_start = nu_min
@@ -314,32 +293,27 @@ def run_calculation(
         raise FileNotFoundError(f"Input line list not found: {par_path}")
 
     if nu_range is None:
+        t_scan0 = time.perf_counter()
         nu_min, nu_max = scan_par_file(str(par_path))
+        print(f"Line list scan elapsed time: {time.perf_counter() - t_scan0:.3f} s")
     else:
         nu_min, nu_max = nu_range
-        _, _, = scan_par_file(str(par_path))
+        t_scan0 = time.perf_counter()
+        scan_par_file(str(par_path))
+        print(f"Line list scan elapsed time: {time.perf_counter() - t_scan0:.3f} s")
 
     step = DEFAULT_NU_STEP if nu_step is None else nu_step
 
-    #lines = HITRANReader.read_par_file(
-    #    str(par_path),
-    #    wavenumber_min=nu_min,
-    #    wavenumber_max=nu_max,
-    #    intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
-    #)
-    #if not lines:
-    #    raise RuntimeError(
-    #        f"No spectral lines loaded from {par_path} "
-    #        f"range {nu_min}-{nu_max} cm-1)."
-    #    )
-        
-    molec_ids, local_iso_ids, profile_centers, profile_intensities, db_paramss = \
-    HITRANReader.read_par_file(
-        str(par_path),
-        wavenumber_min=nu_min,
-        wavenumber_max=nu_max,
-        intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
+    t_read0 = time.perf_counter()
+    molec_ids, local_iso_ids, profile_centers, profile_intensities, db_paramss = (
+        read_line_list(
+            str(par_path),
+            wavenumber_min=nu_min,
+            wavenumber_max=nu_max,
+            intensity_threshold=DEFAULT_INTENSITY_THRESHOLD,
+        )
     )
+    print(f"Line list read elapsed time: {time.perf_counter() - t_read0:.3f} s")
     if len(molec_ids) == 0:
         raise RuntimeError(
             f"No spectral lines loaded from {par_path} "
@@ -347,7 +321,7 @@ def run_calculation(
         )
 
     quantity = "absorption coefficient" if abscoef else "cross-section"
-    if method in MULTIGRID_METHODS:
+    if method in MULTIGRID_VARIANTS:
         nu_range = nu_max - nu_min
         nu_delta, nsect_coarse, ngrids = derive_multigrid_layout(
             nu_range, resolution_coarse, resolution_target
@@ -381,7 +355,7 @@ def run_calculation(
         )
         # nu_grid = build_nu_grid(nu_min, nu_max, step)
         # values = calculate_spectrum_dsm(...)
-    elif method in MULTIGRID_METHODS:
+    elif method in MULTIGRID_VARIANTS:
         nu_grid, values = calculate_spectrum_multigrid(
             nu_min,
             nu_max,
@@ -404,12 +378,14 @@ def run_calculation(
     else:
         raise ValueError(f"Unknown method: {method}")
 
+    t_save0 = time.perf_counter()
     save_two_column_spectrum(
         output,
         nu_grid,
         values,
-        nu_step=nu_step if method in MULTIGRID_METHODS else step,
+        nu_step=nu_step if method in MULTIGRID_VARIANTS else step,
     )
+    print(f"Output save elapsed time: {time.perf_counter() - t_save0:.3f} s")
     print(f"Saved {len(nu_grid)} points to {output}")
 
 
@@ -434,7 +410,7 @@ def run_calculation_hapi(
         nu_min, nu_max = scan_par_file(str(par_path))
     else:
         nu_min, nu_max = nu_range
-        _, _, = scan_par_file(str(par_path))
+        scan_par_file(str(par_path))
 
     step = DEFAULT_NU_STEP if nu_step is None else nu_step
     
@@ -467,6 +443,6 @@ def run_calculation_hapi(
         output,
         nu_grid,
         values,
-        nu_step=nu_step if method in MULTIGRID_METHODS else step,
+        nu_step=nu_step if method in MULTIGRID_VARIANTS else step,
     )
     print(f"Saved {len(nu_grid)} points to {output}")
