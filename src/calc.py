@@ -26,6 +26,7 @@ from .multigrid_parallel_cpu import (
 )
 from .multigrid_parallel2_cpu import (
     calc_profiles_multigrid as calc_profiles_multigrid_parallel2,
+    interpolation_chain as interpolation_chain_parallel2
 )
 
 from .profiles.kuntz.voigt import (
@@ -50,6 +51,11 @@ MULTIGRID_METHODS = {
     "multigrid_parallel_2": calc_profiles_multigrid_parallel2,
 }
 
+INTERPOLATION_METHODS = {
+    "multigrid": interpolation_chain,
+    "multigrid_parallel_1": interpolation_chain,
+    "multigrid_parallel_2": interpolation_chain_parallel2,
+}
 
 def scan_par_file(file_path: str) -> Tuple[float, float, int]:
     """Return (nu_min, nu_max, dominant molecule_id) from a HITRAN .par file."""
@@ -169,6 +175,7 @@ def calculate_spectrum_multigrid(
             f"expected one of {sorted(MULTIGRID_METHODS)}"
         )
     calc_profiles_multigrid = MULTIGRID_METHODS[variant]
+    interpolation_chain = INTERPOLATION_METHODS[variant]
     dsm = DSM()
     t0 = time.perf_counter()
     nu_start = nu_min

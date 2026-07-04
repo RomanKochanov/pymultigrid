@@ -26,10 +26,14 @@ Key Features:
 """
 
 import numpy as np
+import numba
 
-from numba import boolean, float64, int32, njit, uint32, void
+from numba import boolean, float64, int32, int64, njit, uint32, void
 from numba.types import FunctionType, ListType, Tuple
 from numba.typed import List
+
+NUMBA_FASTMATH = True
+NUMBA_CACHE = True
 
 FLOAT64_1D = float64[:]
 FLOAT64_2D = float64[:,::1]
@@ -60,7 +64,7 @@ CALC_PARAMS_FUNC = FunctionType(
 ###################################
 
 @njit(   uint32    (PROFILE_FUNC,        float64,           float64,     FLOAT64_1D,          uint32,          uint32,  float64, float64, FLOAT64_2D, boolean     ),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def accumulate_grid(profile_func, profile_center, profile_intensity, profile_params, lower_bound_idx, upper_bound_idx, nu_start, nu_step,         grid,   DEBUG=True):
     """
@@ -164,7 +168,7 @@ def accumulate_grid(profile_func, profile_center, profile_intensity, profile_par
     return count # return number of calls to the profile function
 
 @njit(   uint32           (float64, float64, float64), 
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def get_section_index_left(nu_start, nu_step, value):
     """ calculate index of the left bound section of grid """
@@ -174,7 +178,7 @@ def get_section_index_left(nu_start, nu_step, value):
     return idx
 
 @njit(   uint32            (float64, float64, float64), 
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def get_section_index_right(nu_start, nu_step, value):
     """ calculate index of the right bound section of grid """
@@ -184,7 +188,7 @@ def get_section_index_right(nu_start, nu_step, value):
     return idx
 
 @njit(   uint32           (PROFILE_FUNC,        float64,           float64,     FLOAT64_1D,  float64, FLOAT64_1D, GRID_LIST, FLOAT64_1D, boolean   ),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def calc_profile_multigrid(profile_func, profile_center, profile_intensity, profile_params, nu_start, nu_steps,                    grids,      radia, DEBUG=True):
     """
@@ -355,11 +359,11 @@ def calc_profile_multigrid(profile_func, profile_center, profile_intensity, prof
 
 # OLD!!!
 #@njit(   uint32            (PROFILE_FUNC,      FLOAT64_1D,          FLOAT64_1D,      FLOAT64_2D,  float64, FLOAT64_1D, GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
-#         cache=True
+#         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 #)
 #def calc_profiles_multigrid(profile_func, profile_centers, profile_intensities, profile_paramss, nu_start, nu_steps,                    grids,      radia, DEBUG=True, OUTPUT=True):
 @njit(   uint32            (PROFILE_FUNC,      CALC_PARAMS_FUNC,   FLOAT64_1D,          FLOAT64_1D,   FLOAT64_2D,          INT32_1D,         UINT32_1D,          UINT32_1D,          INT32_2D,           FLOAT64_1D,         FLOAT64_1D,         float64,    float64,    float64,    float64, FLOAT64_1D,   GRID_LIST, FLOAT64_1D, boolean,   boolean     ),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def calc_profiles_multigrid(profile_func,      calc_params,       profile_centers, profile_intensities,   db_paramss,       par_indexes,     molec_ids,          local_iso_ids,      pair_index,         partition_ratios_lut, doppler_factors_lut, temperature,   pressure,   P_self,     nu_start,   nu_steps,       grids,      radia, DEBUG=True, OUTPUT=True):
     """ calculate multiple profiles with per-line parameter evaluation inside the loop """
@@ -400,7 +404,7 @@ def calc_profiles_multigrid(profile_func,      calc_params,       profile_center
     return count
 
 @njit(   void              (FLOAT64_2D, FLOAT64_2D, boolean    ),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def interpolation_step_3pnt(grid_coarse,     grid_fine,  DEBUG=True):
     """ 
@@ -453,7 +457,7 @@ def interpolation_step_3pnt(grid_coarse,     grid_fine,  DEBUG=True):
     if DEBUG: print('DEBUG: interpolation_step_3pnt: m final:',m)
 
 @njit(   void          (GRID_LIST, boolean    ),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def interpolation_chain(grids,        DEBUG=True):
     """ 
@@ -470,7 +474,7 @@ def interpolation_chain(grids,        DEBUG=True):
 ###########################
 
 @njit(   void  (GRID_LIST),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def clear_grids(grids):
     """ clear grids for the next usage """
@@ -478,7 +482,7 @@ def clear_grids(grids):
         grid[:] = 0.0
 
 @njit(   GRID_LIST  (GRID_LIST),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def nanify_grids(grids):
     """ set the zero values to NaN: useful when plotting grids """
@@ -498,7 +502,7 @@ def nanify_grids(grids):
     return out
 
 @njit(   Tuple((FLOAT64_1D, FLOAT64_1D))  (float64, float64, FLOAT64_2D, boolean),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def collapse_grid(nu_start,nu_step,grid,final=False):
     """
@@ -534,7 +538,7 @@ def collapse_grid(nu_start,nu_step,grid,final=False):
     return wns, vals
 
 @njit(   uint32  (float64, float64),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def get_number_of_sections(nu_delta,nu_step):
     """
@@ -547,7 +551,7 @@ def get_number_of_sections(nu_delta,nu_step):
     return number_of_sections
 
 @njit(   FLOAT64_2D  (uint32),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def create_grid(number_of_sections):
     """
@@ -557,7 +561,7 @@ def create_grid(number_of_sections):
     return np.zeros((number_of_sections,3))
 
 @njit(   Tuple((GRID_LIST, FLOAT64_1D))  (uint32, float64, uint32),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def create_multigrid_1(ngrids,nu_delta,nsect_coarse):
     """
@@ -576,7 +580,7 @@ def create_multigrid_1(ngrids,nu_delta,nsect_coarse):
     return grids, nu_steps
 
 @njit(   Tuple((GRID_LIST, FLOAT64_1D))  (uint32, float64, float64),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def create_multigrid_2(ngrids,nu_delta,nu_step_finest):
     """
@@ -625,7 +629,7 @@ def create_multigrid_3(nu_range, resolution_coarse, resolution_target):
     return grids, nu_steps, nu_delta, nsect_coarse, ngrids
 
 @njit(   uint32  (float64, uint32, float64),
-         cache=True
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
 )
 def fit_number_of_grids(nu_delta,nsect_coarse,nu_step_thresh):
     """
