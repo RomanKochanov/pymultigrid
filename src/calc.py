@@ -19,6 +19,7 @@ from .multigrid import (
     collapse_grid,
     create_multigrid_3,
     derive_multigrid_layout,
+    final_interpolation_values,
     interpolation_chain,
 )
 from .multigrid_parallel_cpu import (
@@ -83,17 +84,29 @@ def scan_par_file(file_path: str) -> Tuple[float, float, int]:
 
 
 def build_nu_grid(nu_min: float, nu_max: float, nu_step: float) -> np.ndarray:
+    """Uniform grid including nu_max when it falls on the step (DSM legacy behaviour)."""
     return np.arange(nu_min, nu_max + nu_step, nu_step)
+
+
+def build_output_nu_grid(nu_min: float, nu_max: float, nu_step: float) -> np.ndarray:
+    """Uniform output grid: np.arange(nu_min, nu_max, nu_step)."""
+    return np.arange(nu_min, nu_max, nu_step)
 
 
 def save_two_column_spectrum(
     output_path: str,
     nu_grid: np.ndarray,
     values: np.ndarray,
+    *,
+    nu_step: Optional[float] = None,
 ) -> None:
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savetxt(path, np.column_stack([nu_grid, values]), fmt="%.8e %.8e")
+    if nu_step is not None:
+        # Fixed-point wavenumbers make a uniform step (e.g. 0.01) easy to read.
+        np.savetxt(path, np.column_stack([nu_grid, values]), fmt="%.8f %.8e")
+    else:
+        np.savetxt(path, np.column_stack([nu_grid, values]), fmt="%.8e %.8e")
 
 
 def _build_multigrid_radia(
@@ -168,6 +181,7 @@ def calculate_spectrum_multigrid(
     resolution_coarse: float = DEFAULT_MULTIGRID_RESOLUTION_COARSE,
     resolution_target: float = DEFAULT_MULTIGRID_RESOLUTION_TARGET,
     mg_t: float = DEFAULT_MULTIGRID_T,
+    nu_out_step: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     if variant not in MULTIGRID_METHODS:
         raise ValueError(
@@ -188,11 +202,15 @@ def calculate_spectrum_multigrid(
     print("Calculated radia:", radia)
 
     if len(profile_centers) == 0:
-        nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
+        if nu_out_step is None:
+            nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
+        else:
+            nu_grid = build_output_nu_grid(nu_min, nu_max, nu_out_step)
+            sigma = np.zeros_like(nu_grid)
         elapsed_s = time.perf_counter() - t0
         print("Number of calls to profile func: 0")
         print(f"Calculation elapsed time: {elapsed_s:.3f} s")
-        return nu_grid, np.zeros_like(sigma)
+        return nu_grid, sigma
 
     par_indices = get_indexes(HITRANReader.header)
     pair_index, partition_ratios_lut, doppler_factors_lut = build_line_param_lookup(
@@ -227,7 +245,21 @@ def calculate_spectrum_multigrid(
 
     interpolation_chain(grids, DEBUG=False)
 
-    nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
+    if nu_out_step is None:
+        nu_grid, sigma = collapse_grid(nu_start, nu_steps[0], grids[0], final=True)
+    else:
+        nu_grid = build_output_nu_grid(nu_min, nu_max, nu_out_step)
+        sigma = final_interpolation_values(
+            nu_start,
+            nu_steps[0],
+            nu_grid,
+            grids[0],
+        )
+        print(
+            f"Output grid: {len(nu_grid)} points, "
+            f"step={nu_out_step} cm-1, "
+            f"{nu_grid[0]:.8f}-{nu_grid[-1]:.8f} cm-1"
+        )
 
     if abscoef:
         const = dsm.const
@@ -301,9 +333,15 @@ def run_calculation(
         nu_delta, nsect_coarse, ngrids = derive_multigrid_layout(
             nu_range, resolution_coarse, resolution_target
         )
+        step_info = (
+            f"step={nu_step} cm-1, "
+            if nu_step is not None
+            else "finest multigrid grid (no --step), "
+        )
         print(
             f"Computing {quantity} ({method}): "
             f"{len(molec_ids)} lines, {nu_min:.2f}-{nu_max:.2f} cm-1, "
+            f"{step_info}"
             f"resolution_coarse={resolution_coarse} cm-1, "
             f"resolution_target={resolution_target} cm-1, "
             f"nu_delta={nu_delta} cm-1, nsect_coarse={nsect_coarse}, ngrids={ngrids}, "
@@ -342,11 +380,17 @@ def run_calculation(
             resolution_coarse=resolution_coarse,
             resolution_target=resolution_target,
             mg_t=mg_t,
+            nu_out_step=nu_step,
         )
     else:
         raise ValueError(f"Unknown method: {method}")
 
-    save_two_column_spectrum(output, nu_grid, values)
+    save_two_column_spectrum(
+        output,
+        nu_grid,
+        values,
+        nu_step=nu_step if method in MULTIGRID_METHODS else step,
+    )
     print(f"Saved {len(nu_grid)} points to {output}")
 
 
@@ -400,5 +444,10 @@ def run_calculation_hapi(
         HITRAN_units = not abscoef,
     )
 
-    save_two_column_spectrum(output, nu_grid, values)
+    save_two_column_spectrum(
+        output,
+        nu_grid,
+        values,
+        nu_step=nu_step if method in MULTIGRID_METHODS else step,
+    )
     print(f"Saved {len(nu_grid)} points to {output}")

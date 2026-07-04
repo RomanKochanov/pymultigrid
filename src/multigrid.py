@@ -469,6 +469,72 @@ def interpolation_chain(grids,        DEBUG=True):
         grid_fine = grids[i-1]
         interpolation_step_3pnt(grid_coarse,grid_fine,DEBUG)
 
+@njit(float64(float64, float64, float64, float64),
+      cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH)
+def lagrange3(y0, y1, y2, t):
+    """
+    3-point Lagrange interpolation on uniformly spaced abscissae.
+
+    Points are at t=0, 1, 2 with values y0, y1, y2.
+    """
+    tm1 = t - 1.0
+    tm2 = t - 2.0
+    return 0.5 * y0 * tm1 * tm2 - y1 * t * tm2 + 0.5 * y2 * t * tm1
+
+@njit(FLOAT64_1D(float64, float64, FLOAT64_1D, FLOAT64_2D),
+      cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH)
+def final_interpolation_values(nu_start, nu_step, wn_out, grid):
+    """
+    Interpolate the finest multigrid onto a pre-built uniform wavenumber grid.
+
+    For each output point in wn_out, locate the finest-grid section that contains
+    it and apply the general 3-point Lagrange formula to the section values.
+    """
+    section_step = 2.0 * nu_step
+    inv_nu_step = 1.0 / nu_step
+    nsections = grid.shape[0]
+    n_out = len(wn_out)
+    vals = np.empty(n_out, dtype=np.float64)
+
+    section_idx = int((wn_out[0] - nu_start) / section_step)
+    if section_idx < 0:
+        section_idx = 0
+    elif section_idx >= nsections:
+        section_idx = nsections - 1
+    nu_section_base = nu_start + section_idx * section_step
+
+    for k in range(n_out):
+        nu = wn_out[k]
+
+        if nu >= nu_section_base + section_step and section_idx < nsections - 1:
+            section_idx += 1
+            nu_section_base += section_step
+
+        t = (nu - nu_section_base) * inv_nu_step
+        vals[k] = lagrange3(
+            grid[section_idx, 0],
+            grid[section_idx, 1],
+            grid[section_idx, 2],
+            t,
+        )
+
+    return vals
+
+@njit(Tuple((FLOAT64_1D, FLOAT64_1D))(float64, float64, float64, float64, float64, FLOAT64_2D),
+      cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH)
+def final_interpolation(nu_start, nu_step, nu_out_min, nu_out_max, nu_out_step, grid):
+    """
+    Resample the finest multigrid onto an arbitrary uniform wavenumber grid.
+
+    Deprecated: prefer build_output_nu_grid + final_interpolation_values.
+    """
+    n_out = int((nu_out_max - nu_out_min) / nu_out_step) + 1
+    wn_out = np.empty(n_out, dtype=np.float64)
+    for k in range(n_out):
+        wn_out[k] = nu_out_min + k * nu_out_step
+    vals = final_interpolation_values(nu_start, nu_step, wn_out, grid)
+    return wn_out, vals
+
 ###########################
 # GRID MANIPULATION UTILS #
 ###########################
