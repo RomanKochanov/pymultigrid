@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 import h5py
 import numpy as np
@@ -12,8 +13,69 @@ import numpy as np
 from .reader import HITRANReader
 
 DEFAULT_BATCH_SIZE = 100_000
+DEFAULT_LINE_COUNT_CHUNK = 8 * 1024 * 1024
 HDF5_FORMAT_VERSION = 1
 HDF5_GROUP = "lines"
+
+
+def count_file_lines(file_path: str | Path, *, chunk_size: int = DEFAULT_LINE_COUNT_CHUNK) -> int:
+    """Count input lines quickly by scanning raw bytes (no HITRAN parsing)."""
+    path = Path(file_path)
+    count = 0
+    last_byte = b""
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            count += chunk.count(b"\n")
+            last_byte = chunk[-1:]
+    if last_byte and last_byte != b"\n":
+        count += 1
+    return count
+
+
+class _LineProgress:
+    """Simple stderr progress bar for streaming conversion."""
+
+    def __init__(self, total: Optional[int] = None, *, width: int = 40) -> None:
+        self.total = total
+        self.width = width
+        self.current = 0
+        self._last_draw = -1
+        if total is None:
+            self._min_interval = 10_000
+        else:
+            self._min_interval = max(1, total // 200)
+
+    def update(self, current: int) -> None:
+        self.current = current
+        if current < self._last_draw + self._min_interval:
+            if self.total is None or current < self.total:
+                return
+        self._last_draw = current
+        self._draw()
+
+    def _draw(self) -> None:
+        if self.total:
+            pct = min(100.0, 100.0 * self.current / self.total)
+            filled = int(self.width * pct / 100.0)
+            bar = "#" * filled + "-" * (self.width - filled)
+            msg = (
+                f"\r[{bar}] {pct:6.2f}%  "
+                f"{self.current:,} / {self.total:,} lines"
+            )
+        else:
+            msg = f"\rConverted {self.current:,} lines..."
+        sys.stderr.write(msg)
+        sys.stderr.flush()
+
+    def finish(self) -> None:
+        if self.total is not None:
+            self.current = self.total
+        self._draw()
+        sys.stderr.write("\n")
+        sys.stderr.flush()
 
 
 def _init_hdf5_datasets(
@@ -50,6 +112,7 @@ def convert_hitran_to_hdf5(
     output_path: str,
     *,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    show_progress: bool = True,
 ) -> Dict[str, object]:
     """Stream a HITRAN .par file into a columnar HDF5 line list."""
     in_path = Path(input_path)
@@ -58,6 +121,20 @@ def convert_hitran_to_hdf5(
         raise FileNotFoundError(f"Input line list not found: {in_path}")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    input_line_count: Optional[int] = None
+    if show_progress:
+        t_count0 = time.perf_counter()
+        input_line_count = count_file_lines(in_path)
+        print(
+            f"Input line count: {input_line_count:,} "
+            f"(counted in {time.perf_counter() - t_count0:.3f} s)",
+            file=sys.stderr,
+            flush=True,
+        )
+        progress = _LineProgress(input_line_count)
+    else:
+        progress = None
 
     buffers = {
         "molec_id": np.empty(batch_size, dtype=np.uint32),
@@ -101,6 +178,8 @@ def convert_hitran_to_hdf5(
         with open(in_path, "r", encoding="utf-8", errors="ignore") as source:
             for raw in source:
                 stats["lines_read"] = int(stats["lines_read"]) + 1
+                if progress is not None:
+                    progress.update(int(stats["lines_read"]))
                 parsed = HITRANReader._parse_line(raw)
                 if parsed[0] is None:
                     stats["lines_skipped"] = int(stats["lines_skipped"]) + 1
@@ -123,6 +202,9 @@ def convert_hitran_to_hdf5(
 
             flush_batch()
 
+        if progress is not None:
+            progress.finish()
+
         n_lines = datasets["molec_id"].shape[0]
         if n_lines == 0:
             raise ValueError(f"No spectral lines parsed from {in_path}")
@@ -136,6 +218,7 @@ def convert_hitran_to_hdf5(
     output_size = out_path.stat().st_size
 
     stats["lines_written"] = n_lines
+    stats["input_line_count"] = input_line_count
     stats["nu_min"] = nu_min
     stats["nu_max"] = nu_max
     stats["molecule_counts"] = mol_counts
