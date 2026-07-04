@@ -97,8 +97,8 @@ def calc_profiles_multigrid(profile_func,      calc_params,       profile_center
         count += thread_counts[t]
     return count
 
-@njit(   void              (FLOAT64_2D, FLOAT64_2D, boolean    ),
-         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH
+@njit(   void              (FLOAT64_2D, FLOAT64_2D, boolean    ),  # DEBUG THIS FUNCTION, IT GIVES WRONG RESULTS WHEN PARALLEL=TRUE
+         cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH, parallel=False
 )
 def interpolation_step_3pnt(grid_coarse,     grid_fine,  DEBUG=True):
     """ 
@@ -162,3 +162,38 @@ def interpolation_chain(grids,        DEBUG=True):
         grid_coarse = grids[i]
         grid_fine = grids[i-1]
         interpolation_step_3pnt(grid_coarse,grid_fine,DEBUG)
+
+@njit(FLOAT64_1D(float64, float64, FLOAT64_1D, FLOAT64_2D),
+      cache=NUMBA_CACHE, fastmath=NUMBA_FASTMATH, parallel=True
+)
+def final_interpolation_values(nu_start, nu_step, wn_out, grid): # DEBUG THIS BECAUSE THE PARALLEL=TRUE DOES NOT GIVE ANY SPEEDUP
+    """
+    Parallel version of final_interpolation_values: each output wavenumber is
+    interpolated independently over the finest multigrid sections.
+    """
+    section_step = 2.0 * nu_step
+    inv_nu_step = 1.0 / nu_step
+    nsections = grid.shape[0]
+    n_out = len(wn_out)
+    vals = np.empty(n_out, dtype=np.float64)
+    last_section = nsections - 1
+
+    for k in prange(n_out):
+        nu = wn_out[k]
+
+        section_idx = int((nu - nu_start) / section_step)
+        if section_idx < 0:
+            section_idx = 0
+        elif section_idx > last_section:
+            section_idx = last_section
+
+        nu_section_base = nu_start + section_idx * section_step
+        t = (nu - nu_section_base) * inv_nu_step
+        vals[k] = lagrange3(
+            grid[section_idx, 0],
+            grid[section_idx, 1],
+            grid[section_idx, 2],
+            t,
+        )
+
+    return vals

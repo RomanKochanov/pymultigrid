@@ -19,7 +19,7 @@ from .multigrid import (
     collapse_grid,
     create_multigrid_3,
     derive_multigrid_layout,
-    final_interpolation_values,
+    final_interpolation_values as final_interpolation_values_serial,
     interpolation_chain,
 )
 from .multigrid_parallel_cpu import (
@@ -27,7 +27,8 @@ from .multigrid_parallel_cpu import (
 )
 from .multigrid_parallel2_cpu import (
     calc_profiles_multigrid as calc_profiles_multigrid_parallel2,
-    interpolation_chain as interpolation_chain_parallel2
+    final_interpolation_values as final_interpolation_values_parallel2,
+    interpolation_chain as interpolation_chain_parallel2,
 )
 
 from .profiles.kuntz.voigt import (
@@ -56,6 +57,12 @@ INTERPOLATION_METHODS = {
     "multigrid": interpolation_chain,
     "multigrid_parallel_1": interpolation_chain,
     "multigrid_parallel_2": interpolation_chain_parallel2,
+}
+
+FINAL_INTERPOLATION_METHODS = {
+    "multigrid": final_interpolation_values_serial,
+    "multigrid_parallel_1": final_interpolation_values_serial,
+    "multigrid_parallel_2": final_interpolation_values_parallel2,
 }
 
 def scan_par_file(file_path: str) -> Tuple[float, float, int]:
@@ -190,6 +197,7 @@ def calculate_spectrum_multigrid(
         )
     calc_profiles_multigrid = MULTIGRID_METHODS[variant]
     interpolation_chain = INTERPOLATION_METHODS[variant]
+    final_interpolation_values = FINAL_INTERPOLATION_METHODS[variant]
     dsm = DSM()
     t0 = time.perf_counter()
     nu_start = nu_min
