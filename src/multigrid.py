@@ -495,21 +495,18 @@ def final_interpolation_values(nu_start, nu_step, wn_out, grid):
     nsections = grid.shape[0]
     n_out = len(wn_out)
     vals = np.empty(n_out, dtype=np.float64)
-
-    section_idx = int((wn_out[0] - nu_start) / section_step)
-    if section_idx < 0:
-        section_idx = 0
-    elif section_idx >= nsections:
-        section_idx = nsections - 1
-    nu_section_base = nu_start + section_idx * section_step
+    last_section = nsections - 1
 
     for k in range(n_out):
         nu = wn_out[k]
 
-        if nu >= nu_section_base + section_step and section_idx < nsections - 1:
-            section_idx += 1
-            nu_section_base += section_step
+        section_idx = int((nu - nu_start) / section_step)
+        if section_idx < 0:
+            section_idx = 0
+        elif section_idx > last_section:
+            section_idx = last_section
 
+        nu_section_base = nu_start + section_idx * section_step
         t = (nu - nu_section_base) * inv_nu_step
         vals[k] = lagrange3(
             grid[section_idx, 0],
