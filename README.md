@@ -381,4 +381,4 @@ from pymultigrid.dsm import HITRANReader
 
 ## License
 
-MIT — see package metadata in `pyproject.toml`.
+MIT — see [LICENSE](LICENSE).
